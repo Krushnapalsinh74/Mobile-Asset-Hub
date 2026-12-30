@@ -721,7 +721,7 @@ export default function QuestionsPdfScreen() {
   const [editedExplanationByKey, setEditedExplanationByKey] = useState<Record<string, string>>({});
   const [activeTab, setActiveTab] = useState<'setup' | 'preview'>('setup');
   const [questionSource, setQuestionSource] = useState<'generated' | 'bank' | 'all'>(
-    sessionId ? 'generated' : 'bank'
+    sessionId ? 'all' : 'bank'
   );
   const [shuffleSeed, setShuffleSeed] = useState(0);
 
@@ -2161,7 +2161,7 @@ export default function QuestionsPdfScreen() {
         throw new Error('The question service returned no multiple-choice questions for this selection.');
       }
       setGeneratedPool((current) => [...current, ...generated]);
-      setQuestionSource('generated');
+      setQuestionSource('all');
       setShuffleSeed((seed) => seed + 1);
     } catch (error) {
       console.error('Unable to generate question paper questions:', error);
@@ -2563,7 +2563,7 @@ export default function QuestionsPdfScreen() {
           <View style={styles.headerCopy}>
             <Text style={styles.title} numberOfLines={1}>Question Paper Builder</Text>
             <Text style={styles.subtitle} numberOfLines={2}>
-              {subjectName} · {paperQuestions.length} selected · {totalMarks} marks {questionSource === 'generated' ? '· 🌟 AI Pool' : questionSource === 'all' ? '· 🔀 Combined' : '· 🏛️ Bank'}
+              {subjectName} · {paperQuestions.length} selected · {totalMarks} marks
             </Text>
           </View>
         </View>
@@ -2658,92 +2658,6 @@ export default function QuestionsPdfScreen() {
                 <View style={styles.cardHeaderRow}>
                   <Ionicons name="library" size={18} color="#C85C3E" />
                   <Text style={styles.sectionTitle}>1. Question Selection</Text>
-                </View>
-
-                {/* ── QUESTION SOURCE SELECTOR ── */}
-                <View style={styles.sourceSelectorCard}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                    <Text style={styles.fieldLabel}>Question Source</Text>
-                    {questionSource === 'generated' && activeGeneratedPool.length > 0 && (
-                      <View style={styles.activeSourcePill}>
-                        <Ionicons name="sparkles" size={11} color="#C85C3E" />
-                        <Text style={styles.activeSourcePillText}>AI Chat Pool Active</Text>
-                      </View>
-                    )}
-                  </View>
-                  <Text style={styles.helperText}>
-                    Switch between questions generated in your AI chat session, the chapter question bank, or combine both.
-                  </Text>
-                  <View style={styles.sourceTabsRow}>
-                    <Pressable
-                      style={[
-                        styles.sourceTabBtn,
-                        questionSource === 'generated' && styles.sourceTabBtnActive,
-                      ]}
-                      onPress={() => setQuestionSource('generated')}
-                      accessibilityLabel="Show AI Generated questions"
-                    >
-                      <Ionicons
-                        name="sparkles"
-                        size={15}
-                        color={questionSource === 'generated' ? '#C85C3E' : '#76645B'}
-                      />
-                      <Text
-                        style={[
-                          styles.sourceTabBtnText,
-                          questionSource === 'generated' && styles.sourceTabBtnTextActive,
-                        ]}
-                      >
-                        AI Generated
-                      </Text>
-                    </Pressable>
-
-                    <Pressable
-                      style={[
-                        styles.sourceTabBtn,
-                        questionSource === 'bank' && styles.sourceTabBtnActive,
-                      ]}
-                      onPress={() => setQuestionSource('bank')}
-                      accessibilityLabel="Show Question Bank questions"
-                    >
-                      <Ionicons
-                        name="library-outline"
-                        size={15}
-                        color={questionSource === 'bank' ? '#C85C3E' : '#76645B'}
-                      />
-                      <Text
-                        style={[
-                          styles.sourceTabBtnText,
-                          questionSource === 'bank' && styles.sourceTabBtnTextActive,
-                        ]}
-                      >
-                        Question Bank
-                      </Text>
-                    </Pressable>
-
-                    <Pressable
-                      style={[
-                        styles.sourceTabBtn,
-                        questionSource === 'all' && styles.sourceTabBtnActive,
-                      ]}
-                      onPress={() => setQuestionSource('all')}
-                      accessibilityLabel="Show Combined questions"
-                    >
-                      <Ionicons
-                        name="layers-outline"
-                        size={15}
-                        color={questionSource === 'all' ? '#C85C3E' : '#76645B'}
-                      />
-                      <Text
-                        style={[
-                          styles.sourceTabBtnText,
-                          questionSource === 'all' && styles.sourceTabBtnTextActive,
-                        ]}
-                      >
-                        Combined
-                      </Text>
-                    </Pressable>
-                  </View>
                 </View>
 
                 {/* Language selector */}
@@ -5334,16 +5248,6 @@ const styles = StyleSheet.create({
   reviewSectionTitle: { fontSize: 14, fontWeight: '700', color: '#000000', textAlign: 'center', letterSpacing: 0.4, fontFamily: Platform.OS === 'web' ? '"Times New Roman", Times, Georgia, serif' : 'serif' },
   reviewSectionMarks: { width: 70, fontSize: 11, fontWeight: '700', color: '#000000', textAlign: 'right', fontFamily: Platform.OS === 'web' ? '"Times New Roman", Times, Georgia, serif' : 'serif' },
   reviewSubsectionTitle: { fontSize: 12, fontWeight: '700', fontStyle: 'italic', color: '#111111', marginVertical: 6, fontFamily: Platform.OS === 'web' ? '"Times New Roman", Times, Georgia, serif' : 'serif' },
-
-  /* Source Selector */
-  sourceSelectorCard: { marginBottom: 14, padding: 12, borderRadius: 12, backgroundColor: '#FAF6F2', borderWidth: 1, borderColor: '#EDE2D8' },
-  activeSourcePill: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10, backgroundColor: '#FBEAE3', borderWidth: 1, borderColor: '#F2DDD3' },
-  activeSourcePillText: { fontSize: 9.5, fontWeight: '800', color: '#C85C3E' },
-  sourceTabsRow: { flexDirection: 'row', gap: 6, marginTop: 8, flexWrap: 'wrap' },
-  sourceTabBtn: { flex: 1, minWidth: 90, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 8, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: '#E8DCD2', backgroundColor: '#FFF' },
-  sourceTabBtnActive: { borderColor: '#C85C3E', backgroundColor: '#FBEAE3' },
-  sourceTabBtnText: { fontSize: 11, fontWeight: '600', color: '#76645B' },
-  sourceTabBtnTextActive: { color: '#C85C3E', fontWeight: '800' },
 
   /* Active Part Controls */
   activePartBox: { marginTop: 10, padding: 10, backgroundColor: '#FAF5EF', borderRadius: 10, borderWidth: 1, borderColor: '#EBDDCF' },
