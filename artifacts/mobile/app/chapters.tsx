@@ -1314,28 +1314,6 @@ function ChapterAccordionItem({
                     >
                       {topic.name}
                     </Text>
-
-                    <Pressable
-                      style={styles.topicStudyIconBtn}
-                      onPress={(e) => {
-                        e.stopPropagation();
-                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                        router.push({
-                          pathname: '/topic-dashboard',
-                          params: {
-                            subjectId: chapter._subjectId,
-                            subjectName: chapter._subjectName,
-                            chapterId,
-                            chapterName: chapter.name,
-                            topicId: getId(topic),
-                            topicName: topic.name,
-                          },
-                        });
-                      }}
-                      accessibilityLabel="Study this topic"
-                    >
-                      <Ionicons name="bulb-outline" size={14} color="#C85C3E" />
-                    </Pressable>
                   </Pressable>
                 );
               })}
@@ -1665,16 +1643,6 @@ const styles = StyleSheet.create({
   topicRowTitleSelected: {
     fontWeight: '800',
     color: '#A84932',
-  },
-  topicStudyIconBtn: {
-    width: 26,
-    height: 26,
-    borderRadius: 7,
-    backgroundColor: '#F6DFD2',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginLeft: 8,
-    ...(Platform.OS === 'web' ? { cursor: 'pointer' as any } : {}),
   },
 
   /* ── SMALL FLOATING SELECTION CONTAINER (COLLAPSED) ── */
