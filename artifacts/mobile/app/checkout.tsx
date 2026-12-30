@@ -1,4 +1,5 @@
 import { useApp } from '@/context/AppContext';
+import { useAppSettings } from '@/hooks/useAppSettings';
 import { useColors } from '@/hooks/useColors';
 import { subscriptionApi } from '@/services/api';
 import { Ionicons } from '@expo/vector-icons';
@@ -17,7 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 
 export default function CheckoutScreen() {
-  const { orderId, amount, currency, token, email, name, activePlanId, activePlanName } = useLocalSearchParams<{
+  const { orderId, amount, currency, token, email, name, activePlanId, activePlanName, keyId: paramKeyId } = useLocalSearchParams<{
     orderId: string;
     amount: string;
     currency: string;
@@ -26,6 +27,7 @@ export default function CheckoutScreen() {
     name: string;
     activePlanId: string;
     activePlanName: string;
+    keyId?: string;
   }>();
 
   const [loading, setLoading] = useState(true);
@@ -34,11 +36,11 @@ export default function CheckoutScreen() {
 
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { setStudent } = useApp();
+  const { setStudent, refreshSubscription, boardId, standardId } = useApp();
+  const { razorpayKey: settingsRazorpayKey } = useAppSettings();
   const webViewRef = useRef<WebView>(null);
 
-  // In a real app, this should come from your environment or API
-  const RAZORPAY_KEY = 'rzp_test_TaHeWHFt5q4qQZ';
+  const RAZORPAY_KEY = paramKeyId || settingsRazorpayKey || '';
 
   const htmlContent = `
     <!DOCTYPE html>
@@ -138,9 +140,10 @@ export default function CheckoutScreen() {
             activePlanName
           });
 
-          // On success, set user in context and go to app
+          // Refresh server subscription state & navigate appropriately
           await setStudent(name, email);
-          router.replace('/onboarding'); // or '/subjects' if boards are set
+          await refreshSubscription();
+          router.replace(boardId && standardId ? '/subjects' : '/onboarding');
 
         } catch (e: any) {
           setError(e.message || 'Payment verification failed');

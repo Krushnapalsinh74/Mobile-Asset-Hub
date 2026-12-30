@@ -1,7 +1,7 @@
-import katex from 'katex';
-import { useRef, useState } from 'react';
-import { Platform, StyleSheet, Text } from 'react-native';
+import { useMemo, useState } from 'react';
+import { Platform, StyleSheet } from 'react-native';
 import { WebView } from 'react-native-webview';
+import { renderLatexToHtml } from '@/utils/latex';
 
 // ── Inject KaTeX CSS once on web ──────────────────────────────────────────
 if (Platform.OS === 'web' && typeof document !== 'undefined') {
@@ -24,67 +24,9 @@ if (Platform.OS === 'web' && typeof document !== 'undefined') {
   }
 }
 
-// ── LaTeX pattern ─────────────────────────────────────────────────────────
-const PATTERN =
-  /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\$(?!\$)(?:[^$\n\\]|\\.)*?\$|\\\((?:[^)\\]|\\.)*?\\\))/g;
-
-// ── SVG diagram extractor ─────────────────────────────────────────────────
-// Matches <diagram type="svg">…</diagram> embedded in question text.
-// We pull these out BEFORE HTML-escaping so they render as real SVG markup.
-const DIAGRAM_SVG_RE = /<diagram[^>]*type=["']svg["'][^>]*>([\s\S]*?)<\/diagram>/g;
-
-function extractDiagrams(text: string): { text: string; diagrams: string[] } {
-  const diagrams: string[] = [];
-  const out = text.replace(DIAGRAM_SVG_RE, (_match, svgContent: string) => {
-    // Unescape literal \n / \" sequences that arrive from JSON-serialised strings
-    const svg = svgContent.replace(/\\n/g, '\n').replace(/\\"/g, '"');
-    const html = `<div style="margin:12px 0;overflow-x:auto;text-align:center;line-height:0">${svg}</div>`;
-    const idx = diagrams.length;
-    diagrams.push(html);
-    return `\x00DIAG${idx}\x00`; // null-byte placeholder survives escapeHtml
-  });
-  return { text: out, diagrams };
-}
-
-// ── HTML escape ───────────────────────────────────────────────────────────
-function escapeHtml(s: string) {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-
 // ── LaTeX + SVG renderer (shared web + native) ────────────────────────────
 function renderLatex(text: string): string {
-  if (!text) return '';
-
-  // Extract SVG diagram blocks before any HTML-escaping
-  const { text: safeText, diagrams } = extractDiagrams(text);
-
-  let result = '';
-  let lastIndex = 0;
-
-  for (const match of safeText.matchAll(PATTERN)) {
-    result += escapeHtml(safeText.slice(lastIndex, match.index));
-    const raw = match[0];
-    const isDisplay = raw.startsWith('$$') || raw.startsWith('\\[');
-    let inner = raw;
-    if (raw.startsWith('$$'))       inner = raw.slice(2, -2);
-    else if (raw.startsWith('\\[')) inner = raw.slice(2, -2);
-    else if (raw.startsWith('$'))   inner = raw.slice(1, -1);
-    else if (raw.startsWith('\\(')) inner = raw.slice(2, -2);
-    try {
-      result += katex.renderToString(inner.trim(), {
-        displayMode: isDisplay, throwOnError: false, output: 'html', strict: false,
-      });
-    } catch { result += escapeHtml(raw); }
-    lastIndex = match.index! + raw.length;
-  }
-  result += escapeHtml(safeText.slice(lastIndex));
-
-  // Restore SVG diagram blocks (placeholders were untouched by escapeHtml)
-  if (diagrams.length) {
-    result = result.replace(/\x00DIAG(\d+)\x00/g, (_, i) => diagrams[+i]);
-  }
-
-  return result;
+  return renderLatexToHtml(text);
 }
 
 // ── Build a self-contained HTML page (used by native WebView) ─────────────
@@ -146,9 +88,9 @@ function MathTextNative({ text, style }: MathTextProps) {
   // Estimate initial height: ~1.6 lines × fontSize per 40 chars
   const initH = Math.max(fontSize * 2, Math.ceil(text.length / 40) * fontSize * 1.7);
   const [height, setHeight] = useState(initH);
-  const rendered = useRef(renderLatex(text));
+  const renderedHtml = useMemo(() => renderLatex(text), [text]);
 
-  const html = buildHtmlPage(rendered.current, flat);
+  const html = buildHtmlPage(renderedHtml, flat);
 
   return (
     <WebView

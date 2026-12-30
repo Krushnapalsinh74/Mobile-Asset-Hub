@@ -18,21 +18,44 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useApp } from '@/context/AppContext';
 import { useAppSettings } from '@/hooks/useAppSettings';
 import { useColors } from '@/hooks/useColors';
-import { eduApi, subscriptionApi, type Subject } from '@/services/api';
+import {
+  Board,
+  Chapter,
+  Standard,
+  eduApi,
+  getPublicCurriculumBootstrap,
+  subscriptionApi,
+  type Subject,
+} from '@/services/api';
 
 export interface PlanItem {
   id: number | string;
   name: string;
   price: number;
-  questionLimit?: number;
-  accessScope?: string;
+  questionLimit?: number | null;
+  accessScope?: 'all' | 'board' | 'standard' | 'subject' | 'chapter' | string;
   durationDays?: number | null;
+  boardId?: number | string | null;
+  standardId?: number | string | null;
   subjectId?: number | string | null;
+  chapterId?: number | string | null;
+  boardName?: string | null;
+  standardName?: string | null;
+  subjectName?: string | null;
+  chapterName?: string | null;
   description?: string;
   isActive?: boolean;
   discountPercent?: number;
   promoCode?: string;
 }
+
+const SCOPE_LABELS: Record<string, { label: string; bg: string; color: string; icon: keyof typeof Ionicons.glyphMap }> = {
+  all: { label: 'All Access', bg: '#ECFDF5', color: '#065F46', icon: 'infinite-outline' },
+  board: { label: 'Specific Board', bg: '#EFF6FF', color: '#1E40AF', icon: 'school-outline' },
+  standard: { label: 'Specific Standard', bg: '#EEF2FF', color: '#3730A3', icon: 'layers-outline' },
+  subject: { label: 'Specific Subject', bg: '#FFF7ED', color: '#9A3412', icon: 'book-outline' },
+  chapter: { label: 'Specific Chapter', bg: '#FAF5FF', color: '#6B21A8', icon: 'document-text-outline' },
+};
 
 export default function PaymentScreen() {
   const insets = useSafeAreaInsets();
@@ -48,10 +71,24 @@ export default function PaymentScreen() {
     standardId,
     boardName,
     standardName,
+    isPremium,
+    subscriptionStatus,
     isSubjectUnlocked,
-    unlockSubject,
     refreshSubscription,
   } = useApp();
+
+  const formatDateTime = (iso?: string | null) => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '—';
+    return d.toLocaleString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
 
   const { razorpayKey } = useAppSettings();
 
@@ -59,12 +96,29 @@ export default function PaymentScreen() {
   const [selectedSubjectId, setSelectedSubjectId] = useState<string | number | null>(
     params.subjectId || null
   );
+  const [allBoards, setAllBoards] = useState<Board[]>([]);
+  const [allStandards, setAllStandards] = useState<Standard[]>([]);
+  const [selectedScopeBoardId, setSelectedScopeBoardId] = useState<string | number | null>(boardId || null);
+  const [selectedScopeStandardId, setSelectedScopeStandardId] = useState<string | number | null>(standardId || null);
+  const [chapters, setChapters] = useState<Chapter[]>([]);
+  const [selectedChapterId, setSelectedChapterId] = useState<string | number | null>(null);
+  const [loadingChapters, setLoadingChapters] = useState(false);
+
   const [plans, setPlans] = useState<PlanItem[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState<string | number | null>(null);
 
   const [loadingSubjects, setLoadingSubjects] = useState(true);
-  const [loadingPlans, setLoadingPlans] = useState(false);
+  const [loadingPlans, setLoadingPlans] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
+  const [checkingPending, setCheckingPending] = useState(false);
+  const pollRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pollRef.current) clearInterval(pollRef.current);
+    };
+  }, []);
 
   const [promoCode, setPromoCode] = useState('');
   const [appliedPromo, setAppliedPromo] = useState<string | null>(null);
@@ -77,18 +131,77 @@ export default function PaymentScreen() {
     amount: number;
   } | null>(null);
 
-  // 1. Fetch subjects
+  // 1. Fetch ALL active plans upfront (regardless of subject)
   useEffect(() => {
-    if (!boardId || !standardId) {
+    setLoadingPlans(true);
+    subscriptionApi
+      .getPlans()
+      .then((raw: any) => {
+        const arr: PlanItem[] = Array.isArray(raw) ? raw : raw?.data ?? [];
+        setPlans(arr);
+        if (arr.length > 0 && !selectedPlanId) {
+          setSelectedPlanId(arr[0].id);
+        }
+        setLoadingPlans(false);
+      })
+      .catch(() => setLoadingPlans(false));
+  }, []);
+
+  // 2. Fetch boards/standards and student's subjects for scope pickers when needed
+  useEffect(() => {
+    getPublicCurriculumBootstrap()
+      .then((res) => {
+        const bList = res.boards || [];
+        const sList = res.standards || [];
+        setAllBoards(bList);
+        setAllStandards(sList);
+        if (!selectedScopeBoardId && bList.length > 0) {
+          setSelectedScopeBoardId(boardId || bList[0]?.id || null);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const scopeStandardsForBoard = React.useMemo(() => {
+    if (!selectedScopeBoardId) return allStandards;
+    const filtered = allStandards.filter(
+      (s) => String((s as any).boardId ?? '') === String(selectedScopeBoardId)
+    );
+    return filtered.length > 0 ? filtered : allStandards;
+  }, [allStandards, selectedScopeBoardId]);
+
+  useEffect(() => {
+    if (scopeStandardsForBoard.length === 0) return;
+    const stillValid = scopeStandardsForBoard.some(
+      (s) => String(s.id ?? (s as any)._id) === String(selectedScopeStandardId)
+    );
+    if (!stillValid) {
+      setSelectedScopeStandardId(scopeStandardsForBoard[0].id ?? (scopeStandardsForBoard[0] as any)._id);
+      setSelectedSubjectId(null);
+      setSelectedChapterId(null);
+    }
+  }, [scopeStandardsForBoard]);
+
+  const selectedPlan = plans.find((p) => String(p.id) === String(selectedPlanId));
+  const selectedScope = String(selectedPlan?.accessScope || 'all').toLowerCase();
+
+  useEffect(() => {
+    const effBoard = selectedPlan?.boardId || selectedScopeBoardId || boardId;
+    const effStd = selectedPlan?.standardId || selectedScopeStandardId || standardId;
+    if (!effBoard || !effStd) {
+      setSubjects([]);
       setLoadingSubjects(false);
       return;
     }
+    setLoadingSubjects(true);
     eduApi
-      .getSubjects(boardId, standardId)
+      .getSubjects(String(effBoard), String(effStd))
       .then((data) => {
         setSubjects(data);
-        if (!selectedSubjectId && data.length > 0) {
+        if (data.length > 0 && !data.some((d) => String(d.id || (d as any)._id) === String(selectedSubjectId))) {
           setSelectedSubjectId(data[0].id || (data[0] as any)._id);
+        } else if (data.length === 0) {
+          setSelectedSubjectId(null);
         }
         setLoadingSubjects(false);
       })
@@ -96,49 +209,42 @@ export default function PaymentScreen() {
         console.error('Failed to load subjects', err);
         setLoadingSubjects(false);
       });
-  }, [boardId, standardId]);
+  }, [boardId, standardId, selectedScopeBoardId, selectedScopeStandardId, selectedPlan?.boardId, selectedPlan?.standardId]);
 
-  // 2. Fetch real plans directly from admin backend
+  // Fetch chapters when needed for a chapter-scoped plan without fixed chapterId
   useEffect(() => {
-    if (!selectedSubjectId) return;
-    setLoadingPlans(true);
-
-    const sId = encodeURIComponent(String(selectedSubjectId));
-    fetch(`https://kpark-edu.web.app/api/plans?subjectId=${sId}`)
-      .then((res) => res.json())
-      .then((json) => {
-        const rawPlans: PlanItem[] = json?.data || (Array.isArray(json) ? json : []);
-        if (rawPlans && rawPlans.length > 0) {
-          setPlans(rawPlans);
-          setSelectedPlanId(rawPlans[0].id);
+    const effSub = selectedPlan?.subjectId || selectedSubjectId;
+    if (selectedScope !== 'chapter' || selectedPlan?.chapterId || !effSub) {
+      return;
+    }
+    setLoadingChapters(true);
+    eduApi
+      .getChapters(
+        String(selectedPlan?.boardId || selectedScopeBoardId || boardId || ''),
+        String(selectedPlan?.standardId || selectedScopeStandardId || standardId || ''),
+        String(effSub)
+      )
+      .then((chs) => {
+        setChapters(chs || []);
+        if (chs?.length > 0 && !chs.some((c) => String(c.id || (c as any)._id) === String(selectedChapterId))) {
+          setSelectedChapterId(chs[0].id || (chs[0] as any)._id);
         }
-        setLoadingPlans(false);
+        setLoadingChapters(false);
       })
-      .catch((err) => {
-        console.warn('Failed to load real plans from API, falling back', err);
-        subscriptionApi
-          .getPlans()
-          .then((raw: any) => {
-            const arr = Array.isArray(raw) ? raw : raw?.data ?? [];
-            if (arr.length > 0) {
-              setPlans(arr);
-              setSelectedPlanId(arr[0].id);
-            }
-            setLoadingPlans(false);
-          })
-          .catch(() => setLoadingPlans(false));
-      });
-  }, [selectedSubjectId, subjects]);
+      .catch(() => setLoadingChapters(false));
+  }, [selectedScope, selectedPlan?.subjectId, selectedPlan?.chapterId, selectedSubjectId]);
 
   const selectedSubject = subjects.find(
-    (s) => String(s.id || (s as any)._id) === String(selectedSubjectId)
+    (s) => String(s.id || (s as any)._id) === String(selectedPlan?.subjectId || selectedSubjectId)
   );
-  const selectedPlan = plans.find((p) => String(p.id) === String(selectedPlanId));
+  const selectedChapter = chapters.find(
+    (c) => String(c.id || (c as any)._id) === String(selectedPlan?.chapterId || selectedChapterId)
+  );
   const isUnlocked = selectedSubjectId ? isSubjectUnlocked(selectedSubjectId) : false;
 
   const basePrice = selectedPlan?.price || 0;
   const discountAmount = discountPercent > 0 ? Math.round((basePrice * discountPercent) / 100) : 0;
-  const finalPrice = Math.max(1, basePrice - discountAmount);
+  const finalPrice = Math.max(0, basePrice - discountAmount);
 
   const handleApplyPromo = () => {
     setPromoMessage(null);
@@ -162,6 +268,36 @@ export default function PaymentScreen() {
     }
   };
 
+  const resolveOrderScopeTargets = () => {
+    const bId = selectedPlan?.boardId ?? (selectedScope !== 'all' ? (selectedScopeBoardId || boardId) : null);
+    const stdId =
+      selectedPlan?.standardId ??
+      (selectedScope === 'standard' || selectedScope === 'subject' || selectedScope === 'chapter'
+        ? (selectedScopeStandardId || standardId)
+        : null);
+    const subId =
+      selectedPlan?.subjectId ??
+      (selectedScope === 'subject' || selectedScope === 'chapter' ? selectedSubjectId : null);
+    const chId =
+      selectedPlan?.chapterId ?? (selectedScope === 'chapter' ? selectedChapterId : null);
+    return { bId, stdId, subId, chId };
+  };
+
+  const getScopeSummaryLabel = () => {
+    if (!selectedPlan) return 'Selected Plan';
+    if (selectedScope === 'all') return 'All Boards, Classes, Subjects & Chapters';
+    if (selectedScope === 'board') {
+      return selectedPlan.boardName || allBoards.find((b) => String(b.id) === String(selectedScopeBoardId || boardId))?.name || 'Selected Board';
+    }
+    if (selectedScope === 'standard') {
+      return selectedPlan.standardName || allStandards.find((s) => String(s.id) === String(selectedScopeStandardId || standardId))?.name || 'Selected Class';
+    }
+    if (selectedScope === 'chapter') {
+      return selectedPlan.chapterName || selectedChapter?.name || 'Selected Chapter';
+    }
+    return selectedPlan.subjectName || selectedSubject?.name || 'Selected Subject';
+  };
+
   const handleCheckout = async () => {
     if (!selectedPlan) {
       Alert.alert('Selection Required', 'Please select a plan to proceed.');
@@ -172,24 +308,102 @@ export default function PaymentScreen() {
       return;
     }
 
+    const { bId, stdId, subId, chId } = resolveOrderScopeTargets();
+    if (selectedScope === 'board' && !bId) {
+      Alert.alert('Board Required', 'Please choose which board you want to unlock.');
+      return;
+    }
+    if (selectedScope === 'standard' && !stdId) {
+      Alert.alert('Class Required', 'Please choose which class/standard you want to unlock.');
+      return;
+    }
+    if (selectedScope === 'subject' && !subId) {
+      Alert.alert('Subject Required', 'Please select which subject you want to unlock.');
+      return;
+    }
+    if (selectedScope === 'chapter' && (!subId || !chId)) {
+      Alert.alert('Chapter Required', 'Please select the subject and chapter you want to unlock.');
+      return;
+    }
+
     setIsProcessing(true);
 
     try {
-      // 1. Create order on backend
-      let orderId = `order_${Date.now()}`;
-      try {
-        const orderRes = await subscriptionApi.createOrder({
-          planId: selectedPlan.id,
-          promoCode: appliedPromo || undefined,
-        });
-        if (orderRes?.orderId) {
-          orderId = orderRes.orderId;
-        }
-      } catch (e) {
-        console.warn('Backend order call failed, using client order id', e);
+      // 1. Create order on backend (requires authenticated student session)
+      const orderRes = await subscriptionApi.createOrder({
+        planId: selectedPlan.id,
+        boardId: bId || undefined,
+        standardId: stdId || undefined,
+        subjectId: subId || undefined,
+        chapterId: chId || undefined,
+        promoCode: appliedPromo || undefined,
+      });
+
+      if (!orderRes?.orderId) {
+        throw new Error('Could not create payment order on server.');
       }
 
-      const activeRazorpayKey = razorpayKey || 'rzp_live_TaEcWWlM0Ib5Ac';
+      if (orderRes.isFreeActivation || orderRes.paid || finalPrice <= 0) {
+        await refreshSubscription();
+        setPendingOrderId(null);
+        setIsProcessing(false);
+        setPaymentSuccess({
+          subjectName: getScopeSummaryLabel(),
+          planName: selectedPlan.name,
+          amount: 0,
+        });
+        return;
+      }
+
+      const orderId = orderRes.orderId;
+      setPendingOrderId(orderId);
+      const activeRazorpayKey = orderRes.keyId || razorpayKey;
+      if (!activeRazorpayKey) {
+        throw new Error('Payment gateway key is not configured on the server.');
+      }
+
+      const stopPolling = () => {
+        if (pollRef.current) {
+          clearInterval(pollRef.current);
+          pollRef.current = null;
+        }
+      };
+
+      const checkServerOrder = async (silent = true) => {
+        try {
+          if (!silent) setCheckingPending(true);
+          const check = await subscriptionApi.checkOrder(orderId);
+          if (check?.paid) {
+            stopPolling();
+            await refreshSubscription();
+            setPendingOrderId(null);
+            setIsProcessing(false);
+            setPaymentSuccess({
+              subjectName: getScopeSummaryLabel(),
+              planName: selectedPlan.name,
+              amount: finalPrice,
+            });
+            return true;
+          }
+          if (check?.failed) {
+            stopPolling();
+            setPendingOrderId(null);
+            setIsProcessing(false);
+            Alert.alert('Razorpay Payment Declined', check.failureReason || 'Payment failed on Razorpay.');
+            return false;
+          }
+          if (!silent) {
+            Alert.alert('Payment Still Pending', 'Razorpay has not confirmed capture yet. If money was debited, wait 10–15 seconds and tap Verify again.');
+          }
+        } catch {
+          if (!silent) {
+            Alert.alert('Check Failed', 'Could not reach payment server right now.');
+          }
+        } finally {
+          if (!silent) setCheckingPending(false);
+        }
+        return false;
+      };
 
       if (Platform.OS === 'web' && typeof window !== 'undefined') {
         const loadScript = (src: string) =>
@@ -211,38 +425,51 @@ export default function PaymentScreen() {
 
         const options = {
           key: activeRazorpayKey,
-          amount: Math.round(finalPrice * 100),
+          amount: orderRes.amountInPaise ?? Math.round(finalPrice * 100),
           currency: 'INR',
           name: 'Knowledge Park',
-          description: `Unlock ${selectedSubject?.name || 'Subject'}: ${selectedPlan.name}`,
+          description: `${selectedPlan.name} (${getScopeSummaryLabel()})`,
           image: '/favicon.svg',
-          order_id: orderId.startsWith('order_') ? undefined : orderId,
+          order_id: orderId,
           prefill: {
             name: studentName || 'Student',
-            email: studentEmail || 'student@kpark.com',
+            email: studentEmail || '',
           },
           theme: {
             color: '#C85C3E',
           },
           handler: async (response: any) => {
+            stopPolling();
             try {
-              if (selectedSubjectId) {
-                await unlockSubject(selectedSubjectId);
+              const verifyRes = await subscriptionApi.verifyPayment('', {
+                razorpay_order_id: response?.razorpay_order_id || orderId,
+                razorpay_payment_id: response?.razorpay_payment_id,
+                razorpay_signature: response?.razorpay_signature,
+              });
+              if (!verifyRes?.success) {
+                throw new Error(verifyRes?.message || 'Payment verification failed.');
               }
               await refreshSubscription();
+              setPendingOrderId(null);
               setPaymentSuccess({
-                subjectName: selectedSubject?.name || 'Subject',
+                subjectName: getScopeSummaryLabel(),
                 planName: selectedPlan.name,
                 amount: finalPrice,
               });
-            } catch (err) {
-              console.error('Error activating plan', err);
+            } catch (err: any) {
+              // Fallback: reconcile directly via Razorpay orders API in case signature callback differed
+              const ok = await checkServerOrder(true);
+              if (!ok) {
+                Alert.alert('Verification Pending', err?.message || 'Tap "Check & Verify Payment" below once UPI confirmation completes.');
+              }
             } finally {
               setIsProcessing(false);
             }
           },
           modal: {
-            ondismiss: () => {
+            ondismiss: async () => {
+              stopPolling();
+              await checkServerOrder(true);
               setIsProcessing(false);
             },
           },
@@ -250,10 +477,21 @@ export default function PaymentScreen() {
 
         const rzp = new (window as any).Razorpay(options);
         rzp.on('payment.failed', (resp: any) => {
+          stopPolling();
           Alert.alert('Payment Failed', resp?.error?.description || 'Payment was not completed.');
           setIsProcessing(false);
         });
         rzp.open();
+
+        // Poll Razorpay order capture status every 4s in case UPI QR modal hangs after payment
+        stopPolling();
+        pollRef.current = setInterval(() => {
+          checkServerOrder(true).then((ok) => {
+            if (ok) {
+              try { rzp.close?.(); } catch {}
+            }
+          });
+        }, 4000);
       } else {
         // Native fallback: navigate to WebView checkout or simulate
         router.push({
@@ -286,10 +524,14 @@ export default function PaymentScreen() {
       >
         <View style={styles.headerRow}>
           <Pressable
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/subjects'))}
+            onPress={() => {
+              if (router.canGoBack() && isPremium) router.back();
+              else if (isPremium) router.replace('/subjects');
+              else router.replace('/settings');
+            }}
             style={styles.backBtn}
           >
-            <Ionicons name="arrow-back" size={22} color="#FFF" />
+            <Ionicons name={isPremium ? "arrow-back" : "settings-outline"} size={20} color="#FFF" />
           </Pressable>
           <View style={{ flex: 1, marginLeft: 12 }}>
             <Text style={styles.headerTitle}>Subject Access & Plans</Text>
@@ -308,6 +550,82 @@ export default function PaymentScreen() {
         ]}
         showsVerticalScrollIndicator={false}
       >
+        {/* Server-Verified Plan & Quota Banner */}
+        {!paymentSuccess && (
+          <View
+            style={{
+              backgroundColor: isPremium ? '#ECFDF5' : '#FFF7ED',
+              borderColor: isPremium ? '#A7F3D0' : '#FED7AA',
+              borderWidth: 1,
+              borderRadius: 16,
+              padding: 16,
+              marginBottom: 16,
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                <Ionicons
+                  name={isPremium ? 'shield-checkmark' : 'lock-closed'}
+                  size={20}
+                  color={isPremium ? '#059669' : '#C85C3E'}
+                />
+                <Text style={{ fontSize: 15, fontWeight: '800', color: isPremium ? '#065F46' : '#9E3F2B' }}>
+                  {isPremium
+                    ? `Active Plan: ${subscriptionStatus?.subscription?.planName || 'Active'}`
+                    : subscriptionStatus?.isQuotaExhausted
+                      ? 'Question Quota Exhausted — Upgrade or Renew Plan'
+                      : subscriptionStatus?.isExpired
+                        ? 'Plan Expired — Renew to Continue Learning'
+                        : 'Subscription Required to Access Questions & Tests'}
+                </Text>
+              </View>
+              {isPremium && (
+                <Pressable
+                  onPress={() => router.replace('/subjects')}
+                  style={{
+                    backgroundColor: '#059669',
+                    paddingHorizontal: 14,
+                    paddingVertical: 8,
+                    borderRadius: 10,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 12 }}>Continue to Subjects</Text>
+                  <Ionicons name="arrow-forward" size={14} color="#FFF" />
+                </Pressable>
+              )}
+            </View>
+
+            {subscriptionStatus?.subscription ? (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 14, marginTop: 10 }}>
+                <Text style={{ fontSize: 12, color: '#3D2D27', fontWeight: '600' }}>
+                  Questions Used: {subscriptionStatus.subscription.questionsUsed}
+                  {subscriptionStatus.subscription.questionLimit
+                    ? ` / ${subscriptionStatus.subscription.questionLimit} (${subscriptionStatus.subscription.questionsRemaining ?? 0} left)`
+                    : ' (Unlimited)'}
+                </Text>
+                <Text style={{ fontSize: 12, color: '#5A4A42' }}>
+                  Purchased: {formatDateTime(subscriptionStatus.subscription.purchasedAt || subscriptionStatus.subscription.activatedAt)}
+                </Text>
+                <Text style={{ fontSize: 12, color: '#5A4A42' }}>
+                  Expires: {subscriptionStatus.subscription.expireAt ? formatDateTime(subscriptionStatus.subscription.expireAt) : 'No Expiry'}
+                </Text>
+                {subscriptionStatus.subscription.lastUsedAt ? (
+                  <Text style={{ fontSize: 12, color: '#5A4A42' }}>
+                    Last Used: {formatDateTime(subscriptionStatus.subscription.lastUsedAt)}
+                  </Text>
+                ) : null}
+              </View>
+            ) : (
+              <Text style={{ fontSize: 12, color: '#7C2D12', marginTop: 6 }}>
+                Select your subject & plan below and complete Razorpay payment to unlock verified access in the database.
+              </Text>
+            )}
+          </View>
+        )}
+
         {/* Payment Success View */}
         {paymentSuccess ? (
           <View style={styles.successCard}>
@@ -332,127 +650,63 @@ export default function PaymentScreen() {
             </View>
             <Pressable
               style={styles.actionBtn}
-              onPress={() =>
-                router.replace({
-                  pathname: '/chapters',
-                  params: {
-                    subjectId: String(selectedSubjectId),
-                    subjectName: selectedSubject?.name || 'Subject',
-                    mode: 'explanation',
-                  },
-                })
-              }
+              onPress={() => router.replace('/subjects')}
             >
-              <Text style={styles.actionBtnText}>Start Learning Now</Text>
+              <Text style={styles.actionBtnText}>Go to Subjects & Start Learning</Text>
               <Ionicons name="arrow-forward" size={18} color="#FFF" />
+            </Pressable>
+            <Pressable
+              onPress={() => router.replace('/onboarding')}
+              style={{
+                marginTop: 10,
+                width: '100%',
+                paddingVertical: 12,
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: '#E6DCD2',
+                backgroundColor: '#FAF7F2',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexDirection: 'row',
+                gap: 6,
+              }}
+            >
+              <Ionicons name="school-outline" size={16} color="#9E3F2B" />
+              <Text style={{ color: '#9E3F2B', fontWeight: '700', fontSize: 13 }}>
+                Select / Change Board & Class
+              </Text>
             </Pressable>
           </View>
         ) : (
           <View style={[styles.container, isDesktop && styles.desktopRow]}>
-            {/* Left Column: Subject Selector */}
-            <View style={[styles.colLeft, isDesktop && styles.desktopColLeft]}>
-              <Text style={styles.sectionHeading}>1. Select Subject</Text>
-              <Text style={styles.sectionSub}>Choose which subject you want to unlock access for</Text>
-
-              {loadingSubjects ? (
-                <ActivityIndicator size="small" color="#C85C3E" style={{ marginVertical: 20 }} />
-              ) : (
-                <View style={styles.subjectList}>
-                  {subjects.map((sub) => {
-                    const sId = sub.id || (sub as any)._id;
-                    const isSel = String(sId) === String(selectedSubjectId);
-                    const subUnlocked = isSubjectUnlocked(sId);
-
-                    return (
-                      <Pressable
-                        key={String(sId)}
-                        onPress={() => setSelectedSubjectId(sId)}
-                        style={[
-                          styles.subjectCard,
-                          isSel && styles.subjectCardSelected,
-                        ]}
-                      >
-                        <View style={styles.subjectInfo}>
-                          <View
-                            style={[
-                              styles.subjectIconBg,
-                              subUnlocked
-                                ? { backgroundColor: '#ECFDF5' }
-                                : { backgroundColor: '#FEE2E2' },
-                            ]}
-                          >
-                            <Ionicons
-                              name={subUnlocked ? 'book' : 'lock-closed'}
-                              size={18}
-                              color={subUnlocked ? '#10B981' : '#DC2626'}
-                            />
-                          </View>
-                          <View style={{ flex: 1, marginLeft: 10 }}>
-                            <Text
-                              style={[
-                                styles.subjectName,
-                                isSel && { color: '#9E3F2B', fontWeight: '800' },
-                              ]}
-                            >
-                              {sub.name}
-                            </Text>
-                            <Text style={styles.subjectCode}>
-                              Code: {sub.code || 'N/A'}
-                            </Text>
-                          </View>
-                        </View>
-
-                        <View
-                          style={[
-                            styles.statusBadge,
-                            subUnlocked
-                              ? { backgroundColor: '#D1FAE5', borderColor: '#A7F3D0' }
-                              : { backgroundColor: '#FEE2E2', borderColor: '#FECACA' },
-                          ]}
-                        >
-                          <Ionicons
-                            name={subUnlocked ? 'lock-open-outline' : 'lock-closed-outline'}
-                            size={12}
-                            color={subUnlocked ? '#065F46' : '#991B1B'}
-                          />
-                          <Text
-                            style={[
-                              styles.statusBadgeText,
-                              subUnlocked ? { color: '#065F46' } : { color: '#991B1B' },
-                            ]}
-                          >
-                            {subUnlocked ? 'Unlocked' : 'Locked'}
-                          </Text>
-                        </View>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              )}
-            </View>
-
-            {/* Right Column: Plans & Razorpay Checkout */}
-            <View style={[styles.colRight, isDesktop && styles.desktopColRight]}>
-              <Text style={styles.sectionHeading}>
-                2. Choose Access Plan for {selectedSubject?.name || 'Subject'}
-              </Text>
-              <Text style={styles.sectionSub}>Select the duration and features that fit your goals</Text>
-
-              {isUnlocked && (
-                <View style={styles.alreadyUnlockedBanner}>
-                  <Ionicons name="checkmark-circle" size={20} color="#059669" />
-                  <Text style={styles.alreadyUnlockedText}>
-                    You already have active access to this subject! You can still extend your plan or add booster packs.
-                  </Text>
-                </View>
-              )}
+            {/* Left / Step 1: Plan Selector (Shows All Plans & Their Access Scope First) */}
+            <View style={[styles.colRight, isDesktop && styles.desktopColLeft]}>
+              <Text style={styles.sectionHeading}>1. Choose Your Plan</Text>
+              <Text style={styles.sectionSub}>Select the plan & access level that fits your study goals</Text>
 
               {loadingPlans ? (
                 <ActivityIndicator size="small" color="#C85C3E" style={{ marginVertical: 30 }} />
+              ) : plans.length === 0 ? (
+                <View style={styles.couponCard}>
+                  <Text style={{ fontSize: 13, color: '#76645B' }}>No active plans available right now.</Text>
+                </View>
               ) : (
                 <View style={styles.plansContainer}>
                   {plans.map((p) => {
                     const isPlanSel = String(p.id) === String(selectedPlanId);
+                    const pScope = String(p.accessScope || 'all').toLowerCase();
+                    const scopeMeta = SCOPE_LABELS[pScope] || SCOPE_LABELS.all;
+                    const scopeTargetText =
+                      pScope === 'board' && p.boardName
+                        ? `Board: ${p.boardName}`
+                        : pScope === 'standard' && p.standardName
+                          ? `Class: ${p.standardName}`
+                          : pScope === 'subject' && p.subjectName
+                            ? `Subject: ${p.subjectName}`
+                            : pScope === 'chapter' && p.chapterName
+                              ? `Chapter: ${p.chapterName}`
+                              : null;
+
                     return (
                       <Pressable
                         key={String(p.id)}
@@ -460,15 +714,42 @@ export default function PaymentScreen() {
                         style={[styles.planCard, isPlanSel && styles.planCardSelected]}
                       >
                         <View style={styles.planHeader}>
-                          <View style={{ flex: 1 }}>
+                          <View style={{ flex: 1, gap: 4 }}>
+                            <View style={{
+                              alignSelf: 'flex-start',
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 4,
+                              paddingHorizontal: 8,
+                              paddingVertical: 3,
+                              borderRadius: 999,
+                              backgroundColor: scopeMeta.bg,
+                              marginBottom: 2,
+                            }}>
+                              <Ionicons name={scopeMeta.icon} size={12} color={scopeMeta.color} />
+                              <Text style={{ fontSize: 10, fontWeight: '800', color: scopeMeta.color }}>
+                                {scopeMeta.label}
+                              </Text>
+                            </View>
                             <Text style={styles.planName}>{p.name}</Text>
+                            {scopeTargetText && (
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: '#9E3F2B' }}>
+                                Includes {scopeTargetText}
+                              </Text>
+                            )}
                             {p.description && (
                               <Text style={styles.planDesc}>{p.description}</Text>
                             )}
                           </View>
                           <View style={styles.planPriceWrap}>
-                            <Text style={styles.planCurrency}>₹</Text>
-                            <Text style={styles.planPrice}>{p.price}</Text>
+                            {p.price <= 0 ? (
+                              <Text style={[styles.planPrice, { color: '#059669' }]}>FREE</Text>
+                            ) : (
+                              <>
+                                <Text style={styles.planCurrency}>₹</Text>
+                                <Text style={styles.planPrice}>{p.price}</Text>
+                              </>
+                            )}
                           </View>
                         </View>
 
@@ -482,22 +763,13 @@ export default function PaymentScreen() {
                           <View style={styles.featureItem}>
                             <Ionicons name="checkmark-circle-outline" size={15} color="#10B981" />
                             <Text style={styles.featureText}>
-                              {p.durationDays ? `${p.durationDays} Days Full Validity` : 'Full Year Validity'}
+                              {p.durationDays ? `${p.durationDays} Days Validity` : 'Lifetime / No Expiry'}
                             </Text>
-                          </View>
-                          <View style={styles.featureItem}>
-                            <Ionicons name="checkmark-circle-outline" size={15} color="#10B981" />
-                            <Text style={styles.featureText}>Full Syllabus Chapter Quizzes & AI Solutions</Text>
                           </View>
                         </View>
 
                         <View style={styles.selectRadioRow}>
-                          <View
-                            style={[
-                              styles.radioCircle,
-                              isPlanSel && styles.radioCircleSelected,
-                            ]}
-                          >
+                          <View style={[styles.radioCircle, isPlanSel && styles.radioCircleSelected]}>
                             {isPlanSel && <View style={styles.radioInner} />}
                           </View>
                           <Text style={[styles.selectRadioText, isPlanSel && { fontWeight: '700', color: '#9E3F2B' }]}>
@@ -507,6 +779,287 @@ export default function PaymentScreen() {
                       </Pressable>
                     );
                   })}
+                </View>
+              )}
+            </View>
+
+            {/* Right / Step 2: Conditional Scope Target (ONLY when plan requires user choice) + Coupon & Pay */}
+            <View style={[styles.colLeft, isDesktop && styles.desktopColRight]}>
+              <Text style={styles.sectionHeading}>
+                {selectedScope === 'all'
+                  ? '2. Access Scope & Checkout'
+                  : selectedScope === 'board'
+                    ? '2. Board Access & Checkout'
+                    : selectedScope === 'standard'
+                      ? '2. Class / Standard Access & Checkout'
+                      : selectedScope === 'chapter'
+                        ? '2. Chapter Access & Checkout'
+                        : '2. Subject Access & Checkout'}
+              </Text>
+              <Text style={styles.sectionSub}>{getScopeSummaryLabel()}</Text>
+
+              {/* Scope Details Card — Only prompts Subject/Chapter/Board/Standard when plan needs student selection */}
+              {selectedScope === 'all' ? (
+                <View style={styles.alreadyUnlockedBanner}>
+                  <Ionicons name="infinite" size={22} color="#059669" />
+                  <Text style={styles.alreadyUnlockedText}>
+                    <Text style={{ fontWeight: '800' }}>All Access Plan:</Text> No subject selection needed — unlocks all boards, standards, subjects, chapters, and AI tutor features within your quota.
+                  </Text>
+                </View>
+              ) : selectedScope === 'board' ? (
+                selectedPlan?.boardId ? (
+                  <View style={styles.alreadyUnlockedBanner}>
+                    <Ionicons name="school" size={20} color="#1E40AF" />
+                    <Text style={styles.alreadyUnlockedText}>
+                      This plan unlocks all standards & subjects in <Text style={{ fontWeight: '800' }}>{selectedPlan.boardName || 'the configured board'}</Text>.
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={[styles.couponCard, { gap: 8 }]}>
+                    <Text style={styles.couponLabel}>Select Board to Unlock</Text>
+                    <View style={styles.subjectList}>
+                      {allBoards.map((b) => {
+                        const bId = String(b.id ?? (b as any)._id ?? '');
+                        const isSel = bId === String(selectedScopeBoardId);
+                        return (
+                          <Pressable
+                            key={bId}
+                            onPress={() => setSelectedScopeBoardId(bId)}
+                            style={[styles.subjectCard, isSel && styles.subjectCardSelected]}
+                          >
+                            <Text style={[styles.subjectName, isSel && { color: '#9E3F2B', fontWeight: '800' }]}>{b.name}</Text>
+                            {isSel && <Ionicons name="checkmark-circle" size={18} color="#C85C3E" />}
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                )
+              ) : selectedScope === 'standard' ? (
+                selectedPlan?.standardId ? (
+                  <View style={styles.alreadyUnlockedBanner}>
+                    <Ionicons name="layers" size={20} color="#3730A3" />
+                    <Text style={styles.alreadyUnlockedText}>
+                      This plan unlocks all subjects in <Text style={{ fontWeight: '800' }}>{selectedPlan.standardName || 'the configured class'}</Text>.
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={[styles.couponCard, { gap: 10 }]}>
+                    <Text style={styles.couponLabel}>1. Select Board</Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                      {allBoards.map((b) => {
+                        const bId = String(b.id ?? (b as any)._id ?? '');
+                        const isSel = bId === String(selectedScopeBoardId);
+                        return (
+                          <Pressable
+                            key={bId}
+                            onPress={() => {
+                              setSelectedScopeBoardId(bId);
+                              setSelectedScopeStandardId(null);
+                            }}
+                            style={{
+                              paddingHorizontal: 12,
+                              paddingVertical: 8,
+                              borderRadius: 10,
+                              borderWidth: 1.5,
+                              borderColor: isSel ? '#C85C3E' : '#E6DCD2',
+                              backgroundColor: isSel ? '#FFF5EE' : '#FAF7F2',
+                            }}
+                          >
+                            <Text style={{ fontSize: 12, fontWeight: isSel ? '800' : '600', color: isSel ? '#9E3F2B' : '#3D2D27' }}>
+                              {b.name}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                    <Text style={[styles.couponLabel, { marginTop: 4 }]}>2. Select Class / Standard to Unlock</Text>
+                    <View style={styles.subjectList}>
+                      {scopeStandardsForBoard.map((s) => {
+                        const sId = String(s.id ?? (s as any)._id ?? '');
+                        const isSel = sId === String(selectedScopeStandardId);
+                        return (
+                          <Pressable
+                            key={sId}
+                            onPress={() => setSelectedScopeStandardId(sId)}
+                            style={[styles.subjectCard, isSel && styles.subjectCardSelected]}
+                          >
+                            <Text style={[styles.subjectName, isSel && { color: '#9E3F2B', fontWeight: '800' }]}>{s.name}</Text>
+                            {isSel && <Ionicons name="checkmark-circle" size={18} color="#C85C3E" />}
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                )
+              ) : selectedScope === 'subject' && selectedPlan?.subjectId ? (
+                <View style={styles.alreadyUnlockedBanner}>
+                  <Ionicons name="book" size={20} color="#9A3412" />
+                  <Text style={styles.alreadyUnlockedText}>
+                    This plan specifically unlocks <Text style={{ fontWeight: '800' }}>{selectedPlan.subjectName || 'the selected subject'}</Text>.
+                  </Text>
+                </View>
+              ) : selectedScope === 'chapter' && selectedPlan?.chapterId ? (
+                <View style={styles.alreadyUnlockedBanner}>
+                  <Ionicons name="document-text" size={20} color="#6B21A8" />
+                  <Text style={styles.alreadyUnlockedText}>
+                    This plan specifically unlocks <Text style={{ fontWeight: '800' }}>{selectedPlan.chapterName || 'the selected chapter'}</Text>.
+                  </Text>
+                </View>
+              ) : (
+                <View style={{ marginBottom: 16 }}>
+                  {!selectedPlan?.boardId && allBoards.length > 0 && (
+                    <View style={[styles.couponCard, { gap: 8, marginBottom: 12 }]}>
+                      <Text style={styles.couponLabel}>1. Select Board</Text>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                        {allBoards.map((b) => {
+                          const bId = String(b.id ?? (b as any)._id ?? '');
+                          const isSel = bId === String(selectedScopeBoardId);
+                          return (
+                            <Pressable
+                              key={bId}
+                              onPress={() => {
+                                setSelectedScopeBoardId(bId);
+                                setSelectedScopeStandardId(null);
+                                setSelectedSubjectId(null);
+                                setSelectedChapterId(null);
+                              }}
+                              style={{
+                                paddingHorizontal: 12,
+                                paddingVertical: 8,
+                                borderRadius: 10,
+                                borderWidth: 1.5,
+                                borderColor: isSel ? '#C85C3E' : '#E6DCD2',
+                                backgroundColor: isSel ? '#FFF5EE' : '#FAF7F2',
+                              }}
+                            >
+                              <Text style={{ fontSize: 12, fontWeight: isSel ? '800' : '600', color: isSel ? '#9E3F2B' : '#3D2D27' }}>
+                                {b.name}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+
+                      {!selectedPlan?.standardId && scopeStandardsForBoard.length > 0 && (
+                        <>
+                          <Text style={[styles.couponLabel, { marginTop: 6 }]}>2. Select Class / Grade</Text>
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                            {scopeStandardsForBoard.map((st) => {
+                              const stId = String(st.id ?? (st as any)._id ?? '');
+                              const isSelSt = stId === String(selectedScopeStandardId);
+                              return (
+                                <Pressable
+                                  key={stId}
+                                  onPress={() => {
+                                    setSelectedScopeStandardId(stId);
+                                    setSelectedSubjectId(null);
+                                    setSelectedChapterId(null);
+                                  }}
+                                  style={{
+                                    paddingHorizontal: 12,
+                                    paddingVertical: 8,
+                                    borderRadius: 10,
+                                    borderWidth: 1.5,
+                                    borderColor: isSelSt ? '#C85C3E' : '#E6DCD2',
+                                    backgroundColor: isSelSt ? '#FFF5EE' : '#FAF7F2',
+                                  }}
+                                >
+                                  <Text style={{ fontSize: 12, fontWeight: isSelSt ? '800' : '600', color: isSelSt ? '#9E3F2B' : '#3D2D27' }}>
+                                    {st.name}
+                                  </Text>
+                                </Pressable>
+                              );
+                            })}
+                          </View>
+                        </>
+                      )}
+                    </View>
+                  )}
+
+                  <Text style={[styles.couponLabel, { marginBottom: 8 }]}>
+                    {selectedScope === 'chapter' ? '3. Choose Subject & Chapter to Unlock' : '3. Choose Subject to Unlock'}
+                  </Text>
+                  {loadingSubjects ? (
+                    <ActivityIndicator size="small" color="#C85C3E" style={{ marginVertical: 14 }} />
+                  ) : subjects.length === 0 ? (
+                    <View style={styles.couponCard}>
+                      <Text style={{ fontSize: 12, color: '#76645B' }}>
+                        No subjects found for this Board & Class. Please pick another Board or Class above.
+                      </Text>
+                    </View>
+                  ) : (
+                    <View style={styles.subjectList}>
+                      {subjects.map((sub) => {
+                        const sId = sub.id || (sub as any)._id;
+                        const isSel = String(sId) === String(selectedSubjectId);
+                        const subUnlocked = isSubjectUnlocked(sId);
+
+                        return (
+                          <Pressable
+                            key={String(sId)}
+                            onPress={() => {
+                              setSelectedSubjectId(sId);
+                              setSelectedChapterId(null);
+                            }}
+                            style={[styles.subjectCard, isSel && styles.subjectCardSelected]}
+                          >
+                            <View style={styles.subjectInfo}>
+                              <View
+                                style={[
+                                  styles.subjectIconBg,
+                                  subUnlocked ? { backgroundColor: '#ECFDF5' } : { backgroundColor: '#FFF5EE' },
+                                ]}
+                              >
+                                <Ionicons
+                                  name={subUnlocked ? 'book' : 'book-outline'}
+                                  size={18}
+                                  color={subUnlocked ? '#10B981' : '#C85C3E'}
+                                />
+                              </View>
+                              <View style={{ flex: 1, marginLeft: 10 }}>
+                                <Text style={[styles.subjectName, isSel && { color: '#9E3F2B', fontWeight: '800' }]}>
+                                  {sub.name}
+                                </Text>
+                                <Text style={styles.subjectCode}>Code: {sub.code || 'N/A'}</Text>
+                              </View>
+                            </View>
+                            {isSel && <Ionicons name="checkmark-circle" size={18} color="#C85C3E" />}
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  )}
+
+                  {selectedScope === 'chapter' && (
+                    <View style={{ marginTop: 14 }}>
+                      <Text style={[styles.couponLabel, { marginBottom: 8 }]}>Choose Chapter to Unlock</Text>
+                      {loadingChapters ? (
+                        <ActivityIndicator size="small" color="#C85C3E" style={{ marginVertical: 10 }} />
+                      ) : chapters.length === 0 ? (
+                        <Text style={{ fontSize: 12, color: '#76645B' }}>No chapters found for this subject.</Text>
+                      ) : (
+                        <View style={styles.subjectList}>
+                          {chapters.map((ch) => {
+                            const cId = ch.id || (ch as any)._id;
+                            const isSelCh = String(cId) === String(selectedChapterId);
+                            return (
+                              <Pressable
+                                key={String(cId)}
+                                onPress={() => setSelectedChapterId(cId)}
+                                style={[styles.subjectCard, isSelCh && styles.subjectCardSelected]}
+                              >
+                                <Text style={[styles.subjectName, { flex: 1 }, isSelCh && { color: '#9E3F2B', fontWeight: '800' }]}>
+                                  {ch.name}
+                                </Text>
+                                {isSelCh && <Ionicons name="checkmark-circle" size={18} color="#C85C3E" />}
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      )}
+                    </View>
+                  )}
                 </View>
               )}
 
@@ -554,16 +1107,29 @@ export default function PaymentScreen() {
                 <View style={styles.summaryDivider} />
                 <View style={styles.summaryRow}>
                   <Text style={styles.totalLabel}>Total Payable</Text>
-                  <Text style={styles.totalAmount}>₹{finalPrice}</Text>
+                  <Text style={[styles.totalAmount, finalPrice <= 0 && { color: '#059669' }]}>
+                    {finalPrice <= 0 ? 'FREE (₹0)' : `₹${finalPrice}`}
+                  </Text>
                 </View>
 
                 <Pressable
-                  style={[styles.checkoutBtn, isProcessing && { opacity: 0.7 }]}
+                  style={[
+                    styles.checkoutBtn,
+                    finalPrice <= 0 && { backgroundColor: '#059669' },
+                    isProcessing && { opacity: 0.7 },
+                  ]}
                   onPress={handleCheckout}
                   disabled={isProcessing}
                 >
                   {isProcessing ? (
                     <ActivityIndicator size="small" color="#FFF" />
+                  ) : finalPrice <= 0 ? (
+                    <>
+                      <Ionicons name="sparkles-outline" size={20} color="#FFF" />
+                      <Text style={styles.checkoutBtnText}>
+                        Activate Free Starter Plan
+                      </Text>
+                    </>
                   ) : (
                     <>
                       <Ionicons name="card-outline" size={20} color="#FFF" />
@@ -574,8 +1140,65 @@ export default function PaymentScreen() {
                   )}
                 </Pressable>
                 <Text style={styles.securityNote}>
-                  <Ionicons name="shield-checkmark" size={12} color="#8B786B" /> 100% Secure 256-Bit SSL Encrypted Checkout via Razorpay
+                  <Ionicons name="shield-checkmark" size={12} color="#8B786B" />{' '}
+                  {finalPrice <= 0
+                    ? 'Instant 1-time Free Starter activation · No card or UPI required'
+                    : '100% Secure 256-Bit SSL Encrypted Checkout via Razorpay'}
                 </Text>
+
+                {pendingOrderId && (
+                  <Pressable
+                    onPress={async () => {
+                      setCheckingPending(true);
+                      try {
+                        const res = await subscriptionApi.checkOrder(pendingOrderId);
+                        if (res?.paid) {
+                          await refreshSubscription();
+                          setPendingOrderId(null);
+                          setPaymentSuccess({
+                            subjectName: getScopeSummaryLabel(),
+                            planName: selectedPlan?.name || 'Subscription Plan',
+                            amount: finalPrice,
+                          });
+                        } else if (res?.failed) {
+                          setPendingOrderId(null);
+                          Alert.alert('Razorpay Payment Declined', res.failureReason || 'Payment failed on Razorpay.');
+                        } else {
+                          Alert.alert('Still Pending', 'Razorpay has not confirmed this payment yet. If paid via UPI, wait a few seconds and tap again.');
+                        }
+                      } catch (e: any) {
+                        Alert.alert('Error', e?.message || 'Could not check payment status.');
+                      } finally {
+                        setCheckingPending(false);
+                      }
+                    }}
+                    disabled={checkingPending}
+                    style={{
+                      marginTop: 12,
+                      paddingVertical: 10,
+                      paddingHorizontal: 14,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: '#C85C3E',
+                      backgroundColor: '#FFF5EE',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    {checkingPending ? (
+                      <ActivityIndicator size="small" color="#C85C3E" />
+                    ) : (
+                      <>
+                        <Ionicons name="refresh-circle-outline" size={18} color="#C85C3E" />
+                        <Text style={{ color: '#9E3F2B', fontWeight: '700', fontSize: 13 }}>
+                          Already Paid? Verify Payment Status
+                        </Text>
+                      </>
+                    )}
+                  </Pressable>
+                )}
               </View>
             </View>
           </View>

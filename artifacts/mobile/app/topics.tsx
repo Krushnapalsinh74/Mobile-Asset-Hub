@@ -43,7 +43,6 @@ export default function TopicsScreen() {
     subjectNames: rawSubjectNames,
     chapterId,
     chapterName,
-    mode,
   } = useLocalSearchParams<{
     subjectId?: string;
     subjectName?: string;
@@ -51,7 +50,6 @@ export default function TopicsScreen() {
     subjectNames?: string;
     chapterId: string;
     chapterName: string;
-    mode?: string;
   }>();
   const { boardId, standardId, standardName, setSubjectTotal } = useApp();
   const insets = useSafeAreaInsets();
@@ -118,7 +116,6 @@ export default function TopicsScreen() {
     }
   }, [allTopics.length]);
 
-  const isExplanation = mode === 'explanation';
   const isMultiSubject = (rawSubjectIds?.split(',') ?? []).filter(Boolean).length > 1;
   const getKey = (t: TaggedTopic) => `${t._subjectId}::${t._chapterId}::${getId(t)}`;
 
@@ -134,25 +131,14 @@ export default function TopicsScreen() {
   function handleTopicPress(topic: TaggedTopic) {
     if (selectMode) { toggleTopic(getKey(topic)); return; }
     Haptics.selectionAsync();
-    if (isExplanation) {
-      router.push({
-        pathname: '/explanation' as any,
-        params: {
-          subjectId: topic._subjectId, subjectName: topic._subjectName,
-          chapterId: topic._chapterId, chapterName: topic._chapterName,
-          topicId: getId(topic), topicName: topic.name,
-        },
-      });
-    } else {
-      router.push({
-        pathname: '/topic-dashboard' as any,
-        params: {
-          subjectId: topic._subjectId, subjectName: topic._subjectName,
-          chapterId: topic._chapterId, chapterName: topic._chapterName,
-          topicId: getId(topic), topicName: topic.name,
-        },
-      });
-    }
+    router.push({
+      pathname: '/topic-dashboard' as any,
+      params: {
+        subjectId: topic._subjectId, subjectName: topic._subjectName,
+        chapterId: topic._chapterId, chapterName: topic._chapterName,
+        topicId: getId(topic), topicName: topic.name,
+      },
+    });
   }
 
   const [search, setSearch] = useState('');
@@ -205,12 +191,6 @@ export default function TopicsScreen() {
                 {selectMode ? "Done" : "Select"}
               </Text>
             </Pressable>
-            {isExplanation && (
-              <Pressable style={styles.syllabusBtn}>
-                <Ionicons name="bulb-outline" size={14} color="#FFF" style={{ marginRight: 6 }} />
-                <Text style={styles.syllabusBtnText}>Study</Text>
-              </Pressable>
-            )}
           </View>
         </View>
       </LinearGradient>
@@ -340,7 +320,7 @@ export default function TopicsScreen() {
                     <View style={styles.progressBarFill} />
                   </View>
                   <Text style={styles.progressText}>0%</Text>
-                  <Ionicons name={isExplanation ? 'bulb-outline' : 'chevron-forward'} size={16} color="#A49186" style={{ marginLeft: 8 }} />
+                  <Ionicons name="chevron-forward" size={16} color="#A49186" style={{ marginLeft: 8 }} />
                 </View>
               </Pressable>
             );
@@ -413,30 +393,6 @@ export default function TopicsScreen() {
               >
                 <Ionicons name="trophy-outline" size={14} color="#FFF" />
                 <Text style={styles.dockPrimaryText}>Practice Quiz</Text>
-              </Pressable>
-
-              <Pressable
-                style={[styles.dockPrimaryBtn, { backgroundColor: '#C85C3E' }]}
-                onPress={() => {
-                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  const firstSelected = allTopics.find(t => selected.has(getKey(t)));
-                  if (firstSelected) {
-                    router.push({
-                      pathname: '/flashcard',
-                      params: {
-                        subjectId: firstSelected._subjectId,
-                        subjectName: firstSelected._subjectName,
-                        chapterId: firstSelected._chapterId,
-                        chapterName: firstSelected._chapterName,
-                        topicId: getId(firstSelected),
-                        topicName: firstSelected.name,
-                      },
-                    });
-                  }
-                }}
-              >
-                <Ionicons name="albums-outline" size={14} color="#FFF" />
-                <Text style={styles.dockPrimaryText}>Flashcards</Text>
               </Pressable>
             </View>
           </View>

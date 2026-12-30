@@ -382,15 +382,6 @@ export default function SavedScreen() {
                       Practice These ({filteredQuestions.length})
                     </Text>
                   </Pressable>
-                  <Pressable
-                    style={styles.asideSecondaryBtn}
-                    onPress={() => router.push('/flashcard' as any)}
-                  >
-                    <Ionicons name="albums-outline" size={16} color="#7653A4" />
-                    <Text style={styles.asideSecondaryBtnText}>
-                      Open Flashcard Mode
-                    </Text>
-                  </Pressable>
                 </View>
 
                 <View style={styles.asideCard}>

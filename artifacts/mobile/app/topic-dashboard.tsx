@@ -20,14 +20,6 @@ type ActionItem = {
 
 const TOPIC_ACTIONS: ActionItem[] = [
   {
-    key: 'explanation',
-    label: 'Study Guide',
-    desc: 'Key concepts & detailed notes',
-    icon: 'bulb',
-    gradient: ['#4F936C', '#4F936C'],
-    route: '/explanation',
-  },
-  {
     key: 'chat',
     label: 'AI Tutor',
     desc: 'Ask anything, get instant help',
@@ -42,14 +34,6 @@ const TOPIC_ACTIONS: ActionItem[] = [
     icon: 'trophy',
     gradient: ['#D97706', '#F59E0B'],
     route: '/test-config',
-  },
-  {
-    key: 'flashcard',
-    label: 'Flashcards',
-    desc: 'Flip-card rapid revision',
-    icon: 'layers',
-    gradient: ['#0891B2', '#06B6D4'],
-    route: '/flashcard',
   },
 ];
 

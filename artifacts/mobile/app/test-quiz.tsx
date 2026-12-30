@@ -87,7 +87,7 @@ function getDateString() {
 }
 
 export default function TestQuizScreen() {
-  const { sessionId, questionsJson, subjectId, subjectName, chapterId, chapterName, markingScheme: paramScheme } = useLocalSearchParams<{
+  const { sessionId, questionsJson, subjectId, subjectName, chapterId, chapterName, markingScheme: paramScheme, timeLimitMinutes } = useLocalSearchParams<{
     sessionId?: string;
     questionsJson?: string;
     subjectId?: string;
@@ -95,6 +95,7 @@ export default function TestQuizScreen() {
     chapterId?: string;
     chapterName?: string;
     markingScheme?: 'board' | 'neet' | 'jee';
+    timeLimitMinutes?: string;
   }>();
   const {
     studentName, boardId, boardName, standardId, standardName,
@@ -127,7 +128,16 @@ export default function TestQuizScreen() {
     };
   }, [sessionId]);
 
-  const totalTime = questions.length * 90;
+  const isUntimed = timeLimitMinutes === '0';
+  const parsedCustomMinutes =
+    timeLimitMinutes !== undefined && timeLimitMinutes !== ''
+      ? Number.parseInt(timeLimitMinutes, 10)
+      : NaN;
+  const totalTime = isUntimed
+    ? 0
+    : Number.isFinite(parsedCustomMinutes) && parsedCustomMinutes > 0
+      ? parsedCustomMinutes * 60
+      : questions.length * 90;
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const [submitted, setSubmitted] = useState(false);
@@ -333,17 +343,19 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
   useEffect(() => {
     if (submitted) return;
     const id = setInterval(() => {
-      setTimeLeft(prev => {
-        if (prev <= 1) { clearInterval(id); doSubmit(); return 0; }
-        return prev - 1;
-      });
+      if (!isUntimed) {
+        setTimeLeft(prev => {
+          if (prev <= 1) { clearInterval(id); doSubmit(); return 0; }
+          return prev - 1;
+        });
+      }
       setElapsed(e => e + 1);
     }, 1000);
     return () => clearInterval(id);
-  }, [submitted, doSubmit]);
+  }, [submitted, doSubmit, isUntimed]);
 
   const answeredCount = Object.keys(answers).length;
-  const isLowTime = timeLeft < 120;
+  const isLowTime = !isUntimed && timeLeft < 120;
 
   const setAnswer = (answer: string) => {
     if (submitted) return;
@@ -944,7 +956,7 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
 
           <View style={[styles.qTimerPill, { backgroundColor: isLowTime ? '#DC2626' : 'rgba(255,255,255,0.2)' }]}>
             {isLowTime && <Ionicons name="alert-circle" size={11} color="#FFFFFF" />}
-            <Text style={styles.qTimerText}>{formatTime(timeLeft)}</Text>
+            <Text style={styles.qTimerText}>{formatTime(isUntimed ? elapsed : timeLeft)}</Text>
           </View>
         </View>
 

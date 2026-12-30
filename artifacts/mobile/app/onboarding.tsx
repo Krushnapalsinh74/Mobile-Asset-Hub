@@ -1,7 +1,7 @@
 import { useApp } from '@/context/AppContext';
 import { eduApi, getId, Board, Standard } from '@/services/api';
 import { Ionicons } from '@expo/vector-icons';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { useState } from 'react';
@@ -46,7 +46,8 @@ function getClassNum(name: string) {
 }
 
 export default function OnboardingScreen() {
-  const { setBoard, setStandard } = useApp();
+  const { setBoardAndStandard, refreshSubscription } = useApp();
+  const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const isDesktop = Platform.OS === 'web' && width >= 900;
@@ -82,9 +83,16 @@ export default function OnboardingScreen() {
   const handleNext = async () => {
     if (!selectedBoard || !selectedStandard) return;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    await setBoard(getId(selectedBoard), selectedBoard.name);
-    await setStandard(getId(selectedStandard), selectedStandard.name);
-    router.replace('/subjects');
+    await setBoardAndStandard(
+      getId(selectedBoard),
+      selectedBoard.name,
+      getId(selectedStandard),
+      selectedStandard.name
+    );
+    const sub = await refreshSubscription().catch(() => null);
+    queryClient.invalidateQueries({ queryKey: ['user-profile'] });
+    queryClient.invalidateQueries({ queryKey: ['subjects'] });
+    router.replace((sub?.hasActivePlan ? '/subjects' : '/payment') as any);
   };
 
   const topPad = insets.top + (Platform.OS === 'web' ? 16 : 10);

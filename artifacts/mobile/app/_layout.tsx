@@ -4,7 +4,7 @@ import {
   Inter_600SemiBold,
   Inter_700Bold,
 } from "@expo-google-fonts/inter";
-import { Ionicons } from "@expo/vector-icons";
+import { Feather, Ionicons } from "@expo/vector-icons";
 import { useFonts } from "expo-font";
 import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
 import { Stack, useRouter, useSegments } from "expo-router";
@@ -17,6 +17,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { AppProvider, useApp } from "@/context/AppContext";
+import { onPlanRequired } from "@/services/api";
 
 SplashScreen.preventAutoHideAsync();
 
@@ -39,6 +40,7 @@ function onAppStateChange(status: AppStateStatus) {
 
 const HEADER_STYLE = {
   headerStyle: { backgroundColor: '#F4EEE5' },
+  contentStyle: { backgroundColor: '#F4EEE5' },
   headerTintColor: '#C85C3E',
   headerTitleStyle: {
     fontFamily: 'Inter_600SemiBold',
@@ -49,9 +51,28 @@ const HEADER_STYLE = {
 } as const;
 
 function RootLayoutNav() {
-  const { isLoaded, studentEmail, boardId, standardId } = useApp();
+  const {
+    isLoaded,
+    studentEmail,
+    boardId,
+    standardId,
+    isPremium,
+    subscriptionVerified,
+    refreshSubscription,
+  } = useApp();
   const segments = useSegments();
   const router = useRouter();
+
+  useEffect(() => {
+    const unsub = onPlanRequired(() => {
+      refreshSubscription().catch(() => {});
+      const firstSegment = (segments[0] as string | undefined) ?? '';
+      if (firstSegment !== 'payment' && firstSegment !== 'checkout') {
+        router.replace('/payment' as any);
+      }
+    });
+    return () => { unsub(); };
+  }, [segments]);
 
   useEffect(() => {
     if (!isLoaded) return;
@@ -63,18 +84,43 @@ function RootLayoutNav() {
       if (!isPublicRoute) {
         router.replace('/welcome');
       }
-    } else {
-      if (isPublicRoute) {
-        if (!boardId || !standardId) {
-          router.replace('/onboarding');
-        } else {
-          router.replace('/subjects');
-        }
-      }
+      return;
     }
-  }, [isLoaded, studentEmail, boardId, standardId, segments]);
 
-  if (!isLoaded) {
+    if (!subscriptionVerified) return;
+
+    if (!boardId || !standardId) {
+      if (
+        firstSegment !== 'onboarding' &&
+        firstSegment !== 'checkout' &&
+        firstSegment !== 'payment' &&
+        firstSegment !== 'settings'
+      ) {
+        router.replace('/onboarding');
+      }
+      return;
+    }
+
+    if (isPublicRoute) {
+      router.replace((isPremium ? '/subjects' : '/payment') as any);
+      return;
+    }
+
+    const allowedUnpaidRoutes = new Set(['payment', 'checkout', 'settings', 'onboarding']);
+    if (!isPremium && !allowedUnpaidRoutes.has(firstSegment)) {
+      router.replace('/payment' as any);
+    }
+  }, [isLoaded, studentEmail, boardId, standardId, isPremium, subscriptionVerified, segments]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const activeEl = document.activeElement;
+    if (activeEl instanceof HTMLElement && activeEl.closest('[aria-hidden="true"]')) {
+      activeEl.blur();
+    }
+  }, [segments]);
+
+  if (!isLoaded || (studentEmail && !subscriptionVerified)) {
     return (
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F4EEE5' }}>
         <ActivityIndicator size="large" color="#C85C3E" />
@@ -97,13 +143,11 @@ function RootLayoutNav() {
       <Stack.Screen name="chat" options={{ headerShown: false }} />
       <Stack.Screen name="test-config" options={{ headerShown: false }} />
       <Stack.Screen name="test-quiz" options={{ headerShown: false }} />
-      <Stack.Screen name="explanation" options={{ headerShown: false }} />
       <Stack.Screen name="settings" options={{ headerShown: false }} />
       <Stack.Screen name="history" options={{ headerShown: false }} />
       <Stack.Screen name="saved" options={{ headerShown: false }} />
       <Stack.Screen name="mistakes" options={{ headerShown: false }} />
       <Stack.Screen name="questions-pdf" options={{ headerShown: false }} />
-      <Stack.Screen name="flashcard" options={{ headerShown: false }} />
       <Stack.Screen name="checkout" options={{ headerShown: false }} />
       <Stack.Screen name="payment" options={{ headerShown: false }} />
       <Stack.Screen name="classroom-slides" options={{ headerShown: false }} />
@@ -116,6 +160,7 @@ export default function RootLayout() {
   // Load Ionicons separately — icons must always render regardless of CDN font status
   const [iconFontsLoaded, iconFontError] = useFonts({
     ...Ionicons.font,
+    ...Feather.font,
   });
 
   // Load Inter fonts separately — these load from Google Fonts CDN on web and may be slower
@@ -138,6 +183,28 @@ export default function RootLayout() {
   useEffect(() => {
     const subscription = AppState.addEventListener('change', onAppStateChange);
     return () => subscription.remove();
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof Element === 'undefined' || typeof document === 'undefined') return;
+    document.documentElement.style.backgroundColor = '#F4EEE5';
+    document.body.style.backgroundColor = '#F4EEE5';
+    document.body.style.overscrollBehaviorY = 'none';
+    const proto = Element.prototype as typeof Element.prototype & { __kparkAriaGuard?: boolean };
+    if (proto.__kparkAriaGuard) return;
+    proto.__kparkAriaGuard = true;
+    const origSetAttribute = proto.setAttribute;
+    proto.setAttribute = function (name: string, value: string) {
+      if (
+        name === 'aria-hidden' &&
+        value === 'true' &&
+        document.activeElement instanceof HTMLElement &&
+        this.contains(document.activeElement)
+      ) {
+        document.activeElement.blur();
+      }
+      return origSetAttribute.call(this, name, value);
+    };
   }, []);
 
   // Wait until icon fonts are ready (they load from local Metro assets — should be fast).

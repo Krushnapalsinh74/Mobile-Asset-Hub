@@ -30,12 +30,13 @@ export function DesktopHeaderNav({ activeTab }: DesktopHeaderNavProps) {
           />
         </Pressable>
 
-        <View style={styles.desktopBoardPill}>
+        <Pressable style={styles.desktopBoardPill} onPress={() => router.push('/onboarding' as any)}>
           <View style={styles.desktopBoardDot} />
-          <Text style={styles.desktopBoardText} numberOfLines={1}>
-            {boardName || 'Gujarat Board'} • {standardName || 'Class 11'}
+          <Text style={styles.desktopBoardText} numberOfLines={1} ellipsizeMode="tail">
+            {boardName || 'Select Board'} • {standardName || 'Select Class'}
           </Text>
-        </View>
+          <Ionicons name="chevron-down" size={13} color="#9E3F2B" style={{ marginLeft: 2, flexShrink: 0 }} />
+        </Pressable>
       </View>
 
       {/* ── RIGHT: DESKTOP NAVIGATION LINKS ── */}
@@ -171,8 +172,10 @@ export function DesktopHeaderNav({ activeTab }: DesktopHeaderNavProps) {
           <View style={styles.desktopAvatarWrap}>
             <Ionicons name="person" size={15} color="#C85C3E" />
           </View>
-          <Text style={styles.desktopStudentName}>{studentName || 'Learner'}</Text>
-          <Ionicons name="chevron-down" size={13} color="#8B786D" />
+          <Text style={styles.desktopStudentName} numberOfLines={1} ellipsizeMode="tail">
+            {studentName || 'Learner'}
+          </Text>
+          <Ionicons name="chevron-down" size={13} color="#8B786D" style={{ flexShrink: 0 }} />
         </Pressable>
       </View>
     </View>
@@ -197,22 +200,28 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
     elevation: 2,
     width: '100%',
+    maxWidth: '100%',
+    overflow: 'hidden',
+    gap: 12,
     alignSelf: 'stretch',
   },
   desktopNavLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
+    flex: 1,
+    minWidth: 0,
   },
   desktopLogoGroup: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    flexShrink: 0,
     ...(Platform.OS === 'web' ? { cursor: 'pointer' as any } : {}),
   },
   desktopLogoImg: {
-    width: 175,
-    height: 42,
+    width: 155,
+    height: 38,
   },
   desktopLogoWrap: {
     width: 38,
@@ -250,24 +259,31 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 20,
-    marginLeft: 6,
+    marginLeft: 4,
+    maxWidth: 290,
+    flexShrink: 1,
+    minWidth: 0,
   },
   desktopBoardDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
     backgroundColor: '#C85C3E',
+    flexShrink: 0,
   },
   desktopBoardText: {
     fontSize: 11,
     fontWeight: '700',
     color: '#785A4E',
+    flexShrink: 1,
+    minWidth: 0,
   },
 
   desktopNavRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
+    flexShrink: 0,
   },
   desktopNavLink: {
     flexDirection: 'row',
@@ -328,7 +344,7 @@ const styles = StyleSheet.create({
   desktopProfileBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 7,
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 20,
@@ -336,6 +352,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#EBE0D5',
     marginLeft: 4,
+    maxWidth: 175,
+    flexShrink: 1,
+    minWidth: 0,
     ...(Platform.OS === 'web' ? { cursor: 'pointer' as any } : {}),
   },
   desktopProfileBtnActive: {
@@ -352,10 +371,13 @@ const styles = StyleSheet.create({
     backgroundColor: '#F6DFD2',
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   desktopStudentName: {
     fontSize: 12,
     fontWeight: '700',
     color: '#3D2D27',
+    flexShrink: 1,
+    minWidth: 0,
   },
 });

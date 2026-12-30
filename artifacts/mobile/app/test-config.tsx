@@ -103,6 +103,53 @@ type ChapterConfig = {
   expanded: boolean;
 };
 
+type TestBuildMode = 'chapter' | 'random';
+
+function shuffleArray<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j]!, arr[i]!];
+  }
+  return arr;
+}
+
+function allocateCountsByPercentage(
+  total: number,
+  activeDiffs: Difficulty[],
+  pcts: Record<Difficulty, number>,
+): Record<Difficulty, number> {
+  const out: Record<Difficulty, number> = { easy: 0, medium: 0, hard: 0, advanced: 0 };
+  if (total <= 0 || activeDiffs.length === 0) return out;
+
+  const rawWeights = activeDiffs.map((d) => Math.max(0, Number(pcts[d]) || 0));
+  const sumWeights = rawWeights.reduce((s, w) => s + w, 0);
+  const weights = sumWeights > 0 ? rawWeights : activeDiffs.map(() => 1);
+  const denom = weights.reduce((s, w) => s + w, 0);
+
+  const floors = weights.map((w) => {
+    const exact = (total * w) / denom;
+    return { floor: Math.floor(exact), frac: exact - Math.floor(exact) };
+  });
+
+  let assigned = 0;
+  floors.forEach((f, idx) => {
+    out[activeDiffs[idx]!] = f.floor;
+    assigned += f.floor;
+  });
+
+  let remaining = total - assigned;
+  const order = floors
+    .map((f, idx) => ({ idx, frac: f.frac }))
+    .sort((a, b) => b.frac - a.frac);
+  for (let k = 0; k < order.length && remaining > 0; k++) {
+    const d = activeDiffs[order[k]!.idx]!;
+    out[d] = (out[d] ?? 0) + 1;
+    remaining--;
+  }
+  return out;
+}
+
 type TopicState = { selected: boolean };
 
 function getChapterCount(cfg: ChapterConfig): number {
@@ -188,7 +235,19 @@ export default function TestConfigScreen() {
   });
 
   const [topicStates, setTopicStates] = useState<Record<string, TopicState>>({});
+  const [testMode, setTestMode] = useState<TestBuildMode>('chapter');
+  const [randomTotalCount, setRandomTotalCount] = useState<number>(20);
+  const [randomDifficulties, setRandomDifficulties] = useState<Difficulty[]>(['easy', 'medium', 'hard']);
+  const [useRandomPercentages, setUseRandomPercentages] = useState<boolean>(false);
+  const [randomPercentages, setRandomPercentages] = useState<Record<Difficulty, number>>({
+    easy: 30,
+    medium: 50,
+    hard: 20,
+    advanced: 0,
+  });
   const [selectedLang, setSelectedLang] = useState('en');
+  const [timePreset, setTimePreset] = useState<'auto' | '5' | '10' | '15' | '30' | '60' | 'untimed' | 'custom'>('auto');
+  const [customMinutes, setCustomMinutes] = useState('20');
   const [loading, setLoading] = useState(false);
   const [loadingMsg, setLoadingMsg] = useState('');
   const [error, setError] = useState('');
@@ -201,66 +260,19 @@ export default function TestConfigScreen() {
       setResolvedChapterIds(chapterIds);
       return;
     }
-    if (!boardId || !standardId) return;
-
-    let cancelled = false;
-    setResolving(true);
-
-    async function autoResolve() {
-      try {
-        let sId = paramSubjectId || '';
-        let sName = paramSubjectName || '';
-
-        if (!sId) {
-          const subs = await eduApi.getSubjects(boardId!, standardId!);
-          if (subs.length > 0) {
-            const matched = paramSubjectName
-              ? subs.find((s) => s.name.toLowerCase() === paramSubjectName.toLowerCase())
-              : null;
-            const chosen = matched || subs[0];
-            sId = getId(chosen);
-            sName = chosen.name;
-          }
-        }
-
-        if (!sId) return;
-
-        const chs = await eduApi.getChapters(boardId!, standardId!, sId);
-        if (chs.length > 0 && !cancelled) {
-          const matched = paramChapterName
-            ? chs.find((c) => c.name.toLowerCase().includes(paramChapterName.toLowerCase()))
-            : null;
-          const chosen = matched || chs[0];
-          const cid = getId(chosen);
-          const cname = chosen.name;
-
-          setConfigs((prev) => ({
-            ...prev,
-            [cid]: {
-              chapterId: cid,
-              chapterName: cname,
-              subjectId: sId,
-              subjectName: sName,
-              marksPerQ: 1,
-              difficulties: ['medium'],
-              difficultyBreakdown: { easy: 3, medium: 5, hard: 3, advanced: 3 },
-              expanded: false,
-            },
-          }));
-          setResolvedChapterIds([cid]);
-        }
-      } catch (e) {
-        console.warn('Auto resolve chapter failed in test-config:', e);
-      } finally {
-        if (!cancelled) setResolving(false);
-      }
+    if (paramSubjectId) {
+      router.replace({
+        pathname: '/chapters',
+        params: {
+          subjectId: paramSubjectId,
+          ...(paramSubjectName ? { subjectName: paramSubjectName } : {}),
+          mode: 'test',
+        },
+      });
+    } else {
+      router.replace('/subjects');
     }
-
-    autoResolve();
-    return () => {
-      cancelled = true;
-    };
-  }, [chapterIds, boardId, standardId, paramSubjectId, paramSubjectName, paramChapterName]);
+  }, [chapterIds, paramSubjectId, paramSubjectName]);
 
   const topicQueries = useQueries({
     queries: resolvedChapterIds.map((cid) => {
@@ -285,6 +297,42 @@ export default function TestConfigScreen() {
   const configList = resolvedChapterIds.map((cid) => configs[cid]).filter(Boolean) as ChapterConfig[];
   const totalQuestions = configList.reduce((s, c) => s + getChapterCount(c), 0);
   const totalMarks = configList.reduce((s, c) => s + getChapterCount(c) * c.marksPerQ, 0);
+  const effectiveTotalQuestions = testMode === 'random' ? randomTotalCount : totalQuestions;
+  const effectiveTotalMarks = testMode === 'random' ? randomTotalCount : totalMarks;
+  const randomAllocatedCounts = useMemo(
+    () =>
+      useRandomPercentages
+        ? allocateCountsByPercentage(randomTotalCount, randomDifficulties, randomPercentages)
+        : null,
+    [useRandomPercentages, randomTotalCount, randomDifficulties, randomPercentages],
+  );
+  const randomPctSum = useMemo(
+    () => randomDifficulties.reduce((s, d) => s + (Math.max(0, Number(randomPercentages[d]) || 0)), 0),
+    [randomDifficulties, randomPercentages],
+  );
+
+  function toggleRandomDifficulty(d: Difficulty) {
+    Haptics.selectionAsync();
+    setRandomDifficulties((prev) => {
+      if (prev.includes(d)) {
+        if (prev.length === 1) return prev;
+        return prev.filter((x) => x !== d);
+      }
+      return [...prev, d];
+    });
+  }
+
+  function applyEqualRandomPercentages(diffs: Difficulty[] = randomDifficulties) {
+    if (diffs.length === 0) return;
+    Haptics.selectionAsync();
+    const base = Math.floor(100 / diffs.length);
+    const rem = 100 - base * diffs.length;
+    const next: Record<Difficulty, number> = { easy: 0, medium: 0, hard: 0, advanced: 0 };
+    diffs.forEach((d, idx) => {
+      next[d] = base + (idx < rem ? 1 : 0);
+    });
+    setRandomPercentages(next);
+  }
 
   function updateConfig(cid: string, patch: Partial<ChapterConfig>) {
     setConfigs((prev) => ({ ...prev, [cid]: { ...prev[cid]!, ...patch } }));
@@ -355,7 +403,7 @@ export default function TestConfigScreen() {
   }
 
   const handleGenerate = async () => {
-    if (chapterIds.length === 0) {
+    if (resolvedChapterIds.length === 0 || configList.length === 0) {
       setError('No chapters selected.');
       return;
     }
@@ -367,7 +415,198 @@ export default function TestConfigScreen() {
     try {
       const MAX_ATTEMPTS = 3;
       const chapterResults: any[][] = [];
+      let allQuestions: any[] = [];
+      let aiGeneratedResultsToSave: { cfg: ChapterConfig; questions: any[] }[] = [];
 
+      if (testMode === 'random') {
+        const targetTotal = Math.max(1, Math.min(200, randomTotalCount || 20));
+        const activeDiffs: Difficulty[] = randomDifficulties.length > 0 ? randomDifficulties : ['medium'];
+        const activeTopicNames = presetTopicNamesByChapterIndex
+          .flat()
+          .map((t) => t.trim().toLowerCase())
+          .filter(Boolean);
+
+        setLoadingMsg(`🎲 Picking ${targetTotal} random question${targetTotal > 1 ? 's' : ''} across ${configList.length} chapter${configList.length > 1 ? 's' : ''}…`);
+
+        let bankPool: any[] = [];
+        try {
+          const singleTopicId = paramTopicId && resolvedChapterIds.length === 1 ? paramTopicId : undefined;
+          const rawBank = await eduApi.getBankQuestions({
+            chapterId: resolvedChapterIds.join(','),
+            ...(singleTopicId ? { topicId: singleTopicId } : {}),
+            ...(activeDiffs.length === 1 ? { difficulty: activeDiffs[0] } : {}),
+            lang: selectedLang,
+            random: true,
+            limit: Math.min(200, Math.max(targetTotal * 3, 120)),
+            hideTotal: true,
+          });
+          bankPool = filterMcq(rawBank);
+          if (activeTopicNames.length > 0 && !singleTopicId && bankPool.length > 0) {
+            const byTopic = bankPool.filter(
+              (q) =>
+                q.topicName &&
+                activeTopicNames.some((tn) => String(q.topicName).toLowerCase().includes(tn)),
+            );
+            if (byTopic.length > 0) bankPool = byTopic;
+          }
+        } catch (err: any) {
+          if (err?.status === 402) {
+            router.replace('/payment' as any);
+            return;
+          }
+          bankPool = [];
+        }
+
+        const normalizeDiff = (q: any): Difficulty => {
+          const raw = String(q?.difficulty ?? 'medium').toLowerCase().trim();
+          if (raw === 'easy' || raw === 'medium' || raw === 'hard' || raw === 'advanced') return raw;
+          return 'medium';
+        };
+        const getQKey = (q: any) =>
+          String(q?.question ?? '')
+            .toLowerCase()
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 120);
+
+        const picked: any[] = [];
+        const usedKeys = new Set<string>();
+
+        if (useRandomPercentages) {
+          const targetByDiff = allocateCountsByPercentage(targetTotal, activeDiffs, randomPercentages);
+          const buckets: Record<Difficulty, any[]> = { easy: [], medium: [], hard: [], advanced: [] };
+          for (const q of shuffleArray(bankPool)) {
+            const d = normalizeDiff(q);
+            if (activeDiffs.includes(d)) buckets[d].push(q);
+          }
+
+          const shortfallByDiff: Partial<Record<Difficulty, number>> = {};
+          for (const d of activeDiffs) {
+            const want = targetByDiff[d] ?? 0;
+            if (want <= 0) continue;
+            const diffLabel = DIFFICULTY_OPTIONS.find((o) => o.value === d)?.label ?? d;
+            let taken = 0;
+            for (const q of buckets[d]) {
+              if (taken >= want) break;
+              const k = getQKey(q);
+              if (!k || usedKeys.has(k)) continue;
+              usedKeys.add(k);
+              picked.push({ ...q, _difficulty: diffLabel });
+              taken++;
+            }
+            if (taken < want) {
+              shortfallByDiff[d] = want - taken;
+            }
+          }
+
+          const shortfallEntries = Object.entries(shortfallByDiff) as [Difficulty, number][];
+          if (shortfallEntries.length > 0) {
+            setLoadingMsg('⚡ Generating remaining random questions to match your difficulty split…');
+            await Promise.all(
+              shortfallEntries.map(async ([diff, missingCount]) => {
+                let remaining = missingCount;
+                const shuffledConfigs = shuffleArray(configList);
+                const diffLabel = DIFFICULTY_OPTIONS.find((o) => o.value === diff)?.label ?? diff;
+                for (let ci = 0; ci < shuffledConfigs.length && remaining > 0; ci++) {
+                  const cfg = shuffledConfigs[ci]!;
+                  const reqCount = ci === shuffledConfigs.length - 1
+                    ? remaining
+                    : Math.max(1, Math.ceil(remaining / (shuffledConfigs.length - ci)));
+                  const raw = await eduApi
+                    .generateQuestions({
+                      board: boardId ?? boardName ?? '',
+                      standard: standardId ?? standardName ?? '',
+                      subject: cfg.subjectName,
+                      chapter: cfg.chapterName,
+                      options: {
+                        mode: 'mcq',
+                        count: reqCount,
+                        seed: Math.floor(Math.random() * 9_000_000) + ci * 137_003,
+                        difficulty: diff,
+                      },
+                      freshQuestions: true,
+                    })
+                    .catch(() => ({} as Record<string, unknown>));
+                  const { questions: rawBatch } = parseQuestionsFromResponse(raw);
+                  const batch = filterMcq(rawBatch);
+                  const addedForCfg: any[] = [];
+                  for (const q of batch) {
+                    if (remaining <= 0) break;
+                    const k = getQKey(q);
+                    if (!k || usedKeys.has(k)) continue;
+                    usedKeys.add(k);
+                    const enriched = { ...q, _difficulty: diffLabel };
+                    picked.push(enriched);
+                    addedForCfg.push(enriched);
+                    remaining--;
+                  }
+                  if (addedForCfg.length > 0) {
+                    aiGeneratedResultsToSave.push({ cfg, questions: addedForCfg });
+                  }
+                }
+              }),
+            );
+          }
+        } else {
+          const matchingBank = shuffleArray(bankPool).filter((q) => activeDiffs.includes(normalizeDiff(q)));
+          for (const q of matchingBank) {
+            if (picked.length >= targetTotal) break;
+            const k = getQKey(q);
+            if (!k || usedKeys.has(k)) continue;
+            usedKeys.add(k);
+            const d = normalizeDiff(q);
+            const diffLabel = DIFFICULTY_OPTIONS.find((o) => o.value === d)?.label ?? d;
+            picked.push({ ...q, _difficulty: diffLabel });
+          }
+
+          let missing = targetTotal - picked.length;
+          if (missing > 0) {
+            setLoadingMsg(`⚡ Generating ${missing} more random question${missing > 1 ? 's' : ''}…`);
+            const shuffledConfigs = shuffleArray(configList);
+            for (let ci = 0; ci < shuffledConfigs.length && missing > 0; ci++) {
+              const cfg = shuffledConfigs[ci]!;
+              const pickedDiff = activeDiffs[ci % activeDiffs.length]!;
+              const diffLabel = DIFFICULTY_OPTIONS.find((o) => o.value === pickedDiff)?.label ?? pickedDiff;
+              const reqCount = ci === shuffledConfigs.length - 1
+                ? missing
+                : Math.max(1, Math.ceil(missing / (shuffledConfigs.length - ci)));
+              const raw = await eduApi
+                .generateQuestions({
+                  board: boardId ?? boardName ?? '',
+                  standard: standardId ?? standardName ?? '',
+                  subject: cfg.subjectName,
+                  chapter: cfg.chapterName,
+                  options: {
+                    mode: 'mcq',
+                    count: reqCount,
+                    seed: Math.floor(Math.random() * 9_000_000) + ci * 91_771,
+                    difficulty: pickedDiff,
+                  },
+                  freshQuestions: true,
+                })
+                .catch(() => ({} as Record<string, unknown>));
+              const { questions: rawBatch } = parseQuestionsFromResponse(raw);
+              const batch = filterMcq(rawBatch);
+              const addedForCfg: any[] = [];
+              for (const q of batch) {
+                if (missing <= 0) break;
+                const k = getQKey(q);
+                if (!k || usedKeys.has(k)) continue;
+                usedKeys.add(k);
+                const enriched = { ...q, _difficulty: diffLabel };
+                picked.push(enriched);
+                addedForCfg.push(enriched);
+                missing--;
+              }
+              if (addedForCfg.length > 0) {
+                aiGeneratedResultsToSave.push({ cfg, questions: addedForCfg });
+              }
+            }
+          }
+        }
+
+        allQuestions = shuffleArray(picked).slice(0, targetTotal);
+      } else {
       for (let chapterIdx = 0; chapterIdx < configList.length; chapterIdx++) {
         const cfg = configList[chapterIdx]!;
 
@@ -390,7 +629,7 @@ export default function TestConfigScreen() {
             resolvedTopicName = presetForChapter.join(', ');
           }
           // Single topic selected via URL param
-          if (paramTopicId && chapterIds.length === 1) {
+          if (paramTopicId && resolvedChapterIds.length === 1) {
             resolvedTopicIds = [paramTopicId];
           }
         }
@@ -467,7 +706,11 @@ export default function TestConfigScreen() {
               usedBank = true;
             }
           }
-        } catch {
+        } catch (err: any) {
+          if (err?.status === 402) {
+            router.replace('/payment' as any);
+            return;
+          }
           // Bank unavailable — fall through to AI
         }
 
@@ -563,7 +806,8 @@ export default function TestConfigScreen() {
         chapterResults.push(allForChapter);
       }
 
-      let allQuestions = chapterResults.flat();
+      allQuestions = chapterResults.flat();
+      }
 
       if (allQuestions.length === 0) {
         setError('No MCQ questions could be generated. Try different chapters or a smaller count.');
@@ -586,6 +830,14 @@ export default function TestConfigScreen() {
       const doLaunch = () => {
         const first = configList[0];
         if (!first) return;
+        const resolvedMinutesParam =
+          timePreset === 'untimed'
+            ? '0'
+            : timePreset === 'auto'
+              ? ''
+              : timePreset === 'custom'
+                ? String(Math.min(300, Math.max(1, Number.parseInt(customMinutes, 10) || 20)))
+                : timePreset;
         router.push({
           pathname: '/test-quiz' as any,
           params: {
@@ -595,29 +847,45 @@ export default function TestConfigScreen() {
             chapterId: resolvedChapterIds.join(','),
             chapterName: resolvedChapterIds.map((cid) => configs[cid]?.chapterName || cid).join('|||'),
             mode: 'mcq',
+            ...(resolvedMinutesParam !== '' ? { timeLimitMinutes: resolvedMinutesParam } : {}),
           },
         });
-        chapterResults.forEach((qs, i) => {
-          const cfg = configList[i];
-          if (!cfg || qs.length === 0) return;
-          eduApi
-            .saveQuestions({
-              boardId: boardId ?? '',
-              standardId: standardId ?? '',
-              subjectId: cfg.subjectId,
-              chapterId: cfg.chapterId,
-              questions: qs as any[],
-            })
-            .catch(() => {});
-        });
+        if (testMode === 'random') {
+          aiGeneratedResultsToSave.forEach(({ cfg, questions: qs }) => {
+            if (qs.length === 0) return;
+            eduApi
+              .saveQuestions({
+                boardId: boardId ?? '',
+                standardId: standardId ?? '',
+                subjectId: cfg.subjectId,
+                chapterId: cfg.chapterId,
+                questions: qs as any[],
+              })
+              .catch(() => {});
+          });
+        } else {
+          chapterResults.forEach((qs, i) => {
+            const cfg = configList[i];
+            if (!cfg || qs.length === 0) return;
+            eduApi
+              .saveQuestions({
+                boardId: boardId ?? '',
+                standardId: standardId ?? '',
+                subjectId: cfg.subjectId,
+                chapterId: cfg.chapterId,
+                questions: qs as any[],
+              })
+              .catch(() => {});
+          });
+        }
       };
 
-      if (allQuestions.length < totalQuestions) {
+      if (allQuestions.length < effectiveTotalQuestions) {
         setLoading(false);
         setLoadingMsg('');
         Alert.alert(
           'Fewer Questions Available',
-          `The API only has ${allQuestions.length} unique MCQ questions for this selection (you asked for ${totalQuestions}).\n\nThe test will start with all ${allQuestions.length} available questions.`,
+          `The API only has ${allQuestions.length} unique MCQ questions for this selection (you asked for ${effectiveTotalQuestions}).\n\nThe test will start with all ${allQuestions.length} available questions.`,
           [
             { text: 'Cancel', style: 'cancel' },
             { text: 'Start Anyway', style: 'default', onPress: doLaunch },
@@ -707,7 +975,7 @@ export default function TestConfigScreen() {
           <View style={{ flex: 1 }}>
             <Text style={styles.headerTitle}>Generate Test</Text>
             <Text style={styles.headerSub}>
-              {chapterIds.length} chapter{chapterIds.length > 1 ? 's' : ''} · MCQ
+              {resolvedChapterIds.length} chapter{resolvedChapterIds.length > 1 ? 's' : ''} · MCQ
             </Text>
           </View>
           <View style={styles.mcqBadge}>
@@ -719,17 +987,17 @@ export default function TestConfigScreen() {
         <View style={styles.statChips}>
           <View style={styles.statChip}>
             <Ionicons name="help-circle-outline" size={13} color="rgba(255,255,255,0.85)" />
-            <Text style={styles.statChipText}>{totalQuestions} Questions</Text>
+            <Text style={styles.statChipText}>{effectiveTotalQuestions} Questions</Text>
           </View>
           <View style={styles.statChipDot} />
           <View style={styles.statChip}>
             <Ionicons name="star-outline" size={13} color="rgba(255,255,255,0.85)" />
-            <Text style={styles.statChipText}>{totalMarks} Marks</Text>
+            <Text style={styles.statChipText}>{effectiveTotalMarks} Marks</Text>
           </View>
           <View style={styles.statChipDot} />
           <View style={styles.statChip}>
             <Ionicons name="layers-outline" size={13} color="rgba(255,255,255,0.85)" />
-            <Text style={styles.statChipText}>{chapterIds.length} Chapter{chapterIds.length > 1 ? 's' : ''}</Text>
+            <Text style={styles.statChipText}>{resolvedChapterIds.length} Chapter{resolvedChapterIds.length > 1 ? 's' : ''}</Text>
           </View>
         </View>
 
@@ -755,6 +1023,278 @@ export default function TestConfigScreen() {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
+        {/* ── Test Generation Mode Switcher ── */}
+        <View style={[styles.modeSwitcherWrap, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <Pressable
+            style={[
+              styles.modeSwitcherTab,
+              testMode === 'chapter' && { backgroundColor: colors.primary },
+            ]}
+            onPress={() => {
+              Haptics.selectionAsync();
+              setTestMode('chapter');
+            }}
+          >
+            <Ionicons name="list-outline" size={15} color={testMode === 'chapter' ? '#FFF' : colors.mutedForeground} />
+            <Text style={[styles.modeSwitcherText, { color: testMode === 'chapter' ? '#FFF' : colors.text }]}>
+              By Chapter
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[
+              styles.modeSwitcherTab,
+              testMode === 'random' && { backgroundColor: colors.primary },
+            ]}
+            onPress={() => {
+              Haptics.selectionAsync();
+              setTestMode('random');
+            }}
+          >
+            <Ionicons name="shuffle-outline" size={15} color={testMode === 'random' ? '#FFF' : colors.mutedForeground} />
+            <Text style={[styles.modeSwitcherText, { color: testMode === 'random' ? '#FFF' : colors.text }]}>
+              Random Mix
+            </Text>
+          </Pressable>
+        </View>
+
+        {testMode === 'random' ? (
+          <View style={[styles.chapterCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <View style={styles.chapterTop}>
+              <View style={[styles.numBadge, { backgroundColor: colors.primary + '15' }]}>
+                <Ionicons name="shuffle" size={18} color={colors.primary} />
+              </View>
+              <View style={styles.chapterNameWrap}>
+                <Text style={[styles.chapterName, { color: colors.text }]}>
+                  Random Question Mix
+                </Text>
+                <Text style={[styles.chapterSubject, { color: colors.mutedForeground }]}>
+                  Across {resolvedChapterIds.length} selected chapter{resolvedChapterIds.length > 1 ? 's' : ''}
+                  {presetTopicNamesByChapterIndex.flat().length > 0 ? ` · ${presetTopicNamesByChapterIndex.flat().length} topic(s)` : ''}
+                </Text>
+              </View>
+            </View>
+
+            {/* Total Random Questions Needed */}
+            <View style={[styles.controlRow, { borderTopColor: colors.border }]}>
+              <Text style={[styles.controlLabel, { color: colors.text }]}>Total Questions</Text>
+              <View style={styles.stepperWrap}>
+                <Pressable
+                  style={[styles.stepBtn, { backgroundColor: colors.secondary, borderColor: colors.border }]}
+                  onPress={() => {
+                    Haptics.selectionAsync();
+                    setRandomTotalCount((prev) => Math.max(1, prev - 5));
+                  }}
+                >
+                  <Ionicons name="remove" size={16} color={colors.text} />
+                </Pressable>
+                <TextInput
+                  style={[styles.stepInput, { color: colors.text, borderColor: colors.primary + '60', backgroundColor: colors.primaryLight }]}
+                  keyboardType="number-pad"
+                  value={String(randomTotalCount)}
+                  onChangeText={(t) => {
+                    const n = parseInt(t.replace(/[^0-9]/g, ''), 10);
+                    if (!isNaN(n)) setRandomTotalCount(Math.max(1, Math.min(200, n)));
+                  }}
+                  maxLength={3}
+                  returnKeyType="done"
+                  selectTextOnFocus
+                />
+                <Pressable
+                  style={[styles.stepBtn, { backgroundColor: colors.secondary, borderColor: colors.border }]}
+                  onPress={() => {
+                    Haptics.selectionAsync();
+                    setRandomTotalCount((prev) => Math.min(200, prev + 5));
+                  }}
+                >
+                  <Ionicons name="add" size={16} color={colors.text} />
+                </Pressable>
+              </View>
+            </View>
+
+            {/* Quick Total Presets */}
+            <View style={[styles.quickCountRow, { borderTopColor: colors.border }]}>
+              {[10, 15, 20, 30, 50, 100].map((preset) => {
+                const active = randomTotalCount === preset;
+                return (
+                  <Pressable
+                    key={preset}
+                    style={[
+                      styles.quickCountChip,
+                      {
+                        backgroundColor: active ? colors.primary : colors.secondary,
+                        borderColor: active ? colors.primary : colors.border,
+                      },
+                    ]}
+                    onPress={() => {
+                      Haptics.selectionAsync();
+                      setRandomTotalCount(preset);
+                    }}
+                  >
+                    <Text style={[styles.quickCountText, { color: active ? '#FFF' : colors.text }]}>
+                      {preset} Qs
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {/* Difficulty Filter — multi-select */}
+            <View style={[styles.controlRow, { borderTopColor: colors.border, flexWrap: 'wrap', gap: 8 }]}>
+              <Text style={[styles.controlLabel, { color: colors.text }]}>Difficulty Filter</Text>
+              <View style={styles.diffRow}>
+                {DIFFICULTY_OPTIONS.map((d) => {
+                  const active = randomDifficulties.includes(d.value);
+                  return (
+                    <Pressable
+                      key={d.value}
+                      style={[
+                        styles.diffChip,
+                        {
+                          backgroundColor: active ? d.color + '22' : colors.secondary,
+                          borderColor: active ? d.color : colors.border,
+                          borderWidth: active ? 1.5 : 1,
+                        },
+                      ]}
+                      onPress={() => toggleRandomDifficulty(d.value)}
+                    >
+                      <Text style={styles.diffChipIcon}>{d.icon}</Text>
+                      <Text style={[styles.diffChipText, { color: active ? d.color : colors.mutedForeground, fontWeight: active ? '700' : '400' }]}>
+                        {d.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            {/* Optional Difficulty Percentage Split Toggle */}
+            <Pressable
+              style={[styles.topicsToggleRow, { borderTopColor: colors.border, justifyContent: 'space-between' }]}
+              onPress={() => {
+                Haptics.selectionAsync();
+                setUseRandomPercentages((prev) => !prev);
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1 }}>
+                <Ionicons
+                  name={useRandomPercentages ? 'pie-chart' : 'pie-chart-outline'}
+                  size={16}
+                  color={useRandomPercentages ? colors.primary : colors.mutedForeground}
+                />
+                <Text style={[styles.topicsToggleText, { color: useRandomPercentages ? colors.primary : colors.text }]}>
+                  Difficulty % Mix (Optional)
+                </Text>
+              </View>
+              <View style={[
+                styles.optBadgePill,
+                { backgroundColor: useRandomPercentages ? colors.primary : colors.secondary, borderColor: useRandomPercentages ? colors.primary : colors.border },
+              ]}>
+                <Text style={{ fontSize: 10, fontWeight: '700', color: useRandomPercentages ? '#FFF' : colors.mutedForeground }}>
+                  {useRandomPercentages ? 'ON' : 'OFF'}
+                </Text>
+              </View>
+            </Pressable>
+
+            {useRandomPercentages && (
+              <View style={[styles.breakdownSection, { borderTopColor: colors.border, backgroundColor: colors.primaryLight }]}>
+                <View style={[styles.breakdownHeader, { justifyContent: 'space-between' }]}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Ionicons name="options-outline" size={13} color={colors.primary} />
+                    <Text style={[styles.breakdownTitle, { color: colors.primary }]}>
+                      Percentage per difficulty
+                    </Text>
+                  </View>
+                  <Pressable onPress={() => applyEqualRandomPercentages()}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: colors.primary }}>
+                      Equal Split
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {DIFFICULTY_OPTIONS.filter((d) => randomDifficulties.includes(d.value)).map((d) => {
+                  const pct = randomPercentages[d.value] ?? 0;
+                  const estCount = randomAllocatedCounts?.[d.value] ?? 0;
+                  return (
+                    <View key={d.value} style={[styles.breakdownRow, { borderTopColor: colors.border + '80' }]}>
+                      <View style={styles.breakdownLabelWrap}>
+                        <Text style={styles.breakdownIcon}>{d.icon}</Text>
+                        <View>
+                          <Text style={[styles.breakdownLabel, { color: d.color }]}>{d.label}</Text>
+                          <Text style={{ fontSize: 10, color: colors.mutedForeground }}>
+                            {estCount} question{estCount === 1 ? '' : 's'}
+                          </Text>
+                        </View>
+                      </View>
+                      <View style={styles.breakdownStepper}>
+                        <Pressable
+                          style={[styles.miniStepBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
+                          onPress={() => {
+                            Haptics.selectionAsync();
+                            setRandomPercentages((prev) => ({
+                              ...prev,
+                              [d.value]: Math.max(0, (prev[d.value] ?? 0) - 5),
+                            }));
+                          }}
+                        >
+                          <Ionicons name="remove" size={14} color={colors.text} />
+                        </Pressable>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                          <TextInput
+                            style={[
+                              styles.miniStepVal,
+                              {
+                                width: 46,
+                                textAlign: 'center',
+                                fontSize: 13,
+                                fontWeight: '800',
+                                color: d.color,
+                                backgroundColor: colors.card,
+                                borderColor: d.color + '50',
+                              },
+                            ]}
+                            keyboardType="number-pad"
+                            maxLength={3}
+                            value={String(pct)}
+                            onChangeText={(txt) => {
+                              const n = parseInt(txt.replace(/[^0-9]/g, ''), 10);
+                              setRandomPercentages((prev) => ({
+                                ...prev,
+                                [d.value]: isNaN(n) ? 0 : Math.min(100, Math.max(0, n)),
+                              }));
+                            }}
+                          />
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: d.color }}>%</Text>
+                        </View>
+                        <Pressable
+                          style={[styles.miniStepBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
+                          onPress={() => {
+                            Haptics.selectionAsync();
+                            setRandomPercentages((prev) => ({
+                              ...prev,
+                              [d.value]: Math.min(100, (prev[d.value] ?? 0) + 5),
+                            }));
+                          }}
+                        >
+                          <Ionicons name="add" size={14} color={colors.text} />
+                        </Pressable>
+                      </View>
+                    </View>
+                  );
+                })}
+
+                <View style={[styles.breakdownTotal, { borderTopColor: colors.border }]}>
+                  <Text style={[styles.breakdownTotalLabel, { color: colors.mutedForeground }]}>
+                    {randomPctSum === 100
+                      ? 'Total mix: 100%'
+                      : `Entered: ${randomPctSum}% (auto-balanced to ${randomTotalCount} Qs)`}
+                  </Text>
+                  <Text style={[styles.breakdownTotalVal, { color: colors.primary }]}>{randomTotalCount} Qs</Text>
+                </View>
+              </View>
+            )}
+          </View>
+        ) : (
+        <>
         <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>
           QUESTIONS PER CHAPTER
         </Text>
@@ -1017,6 +1557,8 @@ export default function TestConfigScreen() {
             </View>
           );
         })}
+        </>
+        )}
 
         {/* ── Language Selector ── */}
         <View style={[styles.langCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
@@ -1077,6 +1619,96 @@ export default function TestConfigScreen() {
           )}
         </View>
 
+        {/* ── Test Time Selector ── */}
+        <View style={[styles.langCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <View style={styles.langHeader}>
+            <Ionicons name="time-outline" size={16} color={colors.primary} />
+            <Text style={[styles.langTitle, { color: colors.text }]}>Test Time Limit</Text>
+            <View style={[styles.langAiBadge, { backgroundColor: colors.primary + '15' }]}>
+              <Text style={[styles.langAiBadgeText, { color: colors.primary }]}>
+                {timePreset === 'untimed'
+                  ? 'No Limit'
+                  : timePreset === 'auto'
+                    ? `${Math.max(1, Math.ceil((effectiveTotalQuestions * 90) / 60))} min (Auto)`
+                    : timePreset === 'custom'
+                      ? `${Math.min(300, Math.max(1, Number.parseInt(customMinutes, 10) || 20))} min`
+                      : `${timePreset} min`}
+              </Text>
+            </View>
+          </View>
+
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.langRow}
+          >
+            {([
+              { id: 'auto', label: 'Auto', sub: '90s / Q' },
+              { id: '5', label: '5 min', sub: 'Quick' },
+              { id: '10', label: '10 min', sub: 'Sprint' },
+              { id: '15', label: '15 min', sub: 'Standard' },
+              { id: '30', label: '30 min', sub: 'Medium' },
+              { id: '60', label: '60 min', sub: 'Full' },
+              { id: 'untimed', label: 'No Timer', sub: 'Practice' },
+              { id: 'custom', label: 'Custom', sub: 'Pick mins' },
+            ] as const).map((opt) => {
+              const active = timePreset === opt.id;
+              return (
+                <Pressable
+                  key={opt.id}
+                  style={[
+                    styles.langChip,
+                    {
+                      backgroundColor: active ? colors.primary : colors.secondary,
+                      borderColor: active ? colors.primary : colors.border,
+                      borderWidth: active ? 1.5 : 1,
+                    },
+                  ]}
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    setTimePreset(opt.id);
+                  }}
+                >
+                  <Text style={[styles.langChipNative, { fontSize: 13, color: active ? '#FFF' : colors.text }]}>
+                    {opt.label}
+                  </Text>
+                  <Text style={[styles.langChipSub, { color: active ? 'rgba(255,255,255,0.75)' : colors.mutedForeground }]}>
+                    {opt.sub}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          {timePreset === 'custom' && (
+            <View style={[styles.langHintRow, { borderTopColor: colors.border, alignItems: 'center' }]}>
+              <Text style={[styles.langHintText, { color: colors.text, fontWeight: '600' }]}>
+                Enter duration (minutes, 1–300):
+              </Text>
+              <TextInput
+                style={{
+                  minWidth: 64,
+                  height: 32,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  backgroundColor: colors.secondary,
+                  color: colors.text,
+                  textAlign: 'center',
+                  fontWeight: '700',
+                  fontSize: 13,
+                  paddingHorizontal: 8,
+                }}
+                value={customMinutes}
+                onChangeText={(v) => setCustomMinutes(v.replace(/[^0-9]/g, '').slice(0, 3))}
+                keyboardType="number-pad"
+                placeholder="20"
+                placeholderTextColor={colors.mutedForeground}
+              />
+            </View>
+          )}
+        </View>
+
         {!!error && (
           <View style={[styles.errorBanner, { backgroundColor: colors.destructive + '18' }]}>
             <Ionicons name="alert-circle-outline" size={16} color={colors.destructive} />
@@ -1086,6 +1718,27 @@ export default function TestConfigScreen() {
       </ScrollView>
 
       {/* ── BOTTOM SUMMARY + GENERATE ── */}
+      {loading && !!loadingMsg && (
+        <View style={{
+          backgroundColor: colors.card,
+          borderTopWidth: 1,
+          borderTopColor: colors.border,
+          paddingHorizontal: 16,
+          paddingVertical: 8,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 8,
+        }}>
+          <ActivityIndicator color={colors.primary} size="small" />
+          <Text
+            style={{ flex: 1, fontSize: 12, fontWeight: '600', color: colors.text }}
+            numberOfLines={1}
+            ellipsizeMode="tail"
+          >
+            {loadingMsg}
+          </Text>
+        </View>
+      )}
       <View style={[styles.bottomBar, {
         backgroundColor: colors.card,
         borderTopColor: colors.border,
@@ -1093,34 +1746,30 @@ export default function TestConfigScreen() {
       }]}>
         <View style={styles.totalsGroup}>
           <View style={styles.totalItem}>
-            <Text style={[styles.totalNum, { color: colors.text }]}>{totalQuestions}</Text>
+            <Text style={[styles.totalNum, { color: colors.text }]}>{effectiveTotalQuestions}</Text>
             <Text style={[styles.totalLbl, { color: colors.mutedForeground }]}>Questions</Text>
           </View>
           <View style={[styles.totalDivider, { backgroundColor: colors.border }]} />
           <View style={styles.totalItem}>
-            <Text style={[styles.totalNum, { color: colors.primary }]}>{totalMarks}</Text>
+            <Text style={[styles.totalNum, { color: colors.primary }]}>{effectiveTotalMarks}</Text>
             <Text style={[styles.totalLbl, { color: colors.mutedForeground }]}>Marks</Text>
           </View>
           <View style={[styles.totalDivider, { backgroundColor: colors.border }]} />
           <View style={styles.totalItem}>
-            <Text style={[styles.totalNum, { color: colors.text }]}>{chapterIds.length}</Text>
+            <Text style={[styles.totalNum, { color: colors.text }]}>{resolvedChapterIds.length}</Text>
             <Text style={[styles.totalLbl, { color: colors.mutedForeground }]}>Chapters</Text>
           </View>
         </View>
 
         <Pressable
-          style={[styles.generateBtn, { backgroundColor: colors.primary, opacity: loading ? 0.65 : 1 }]}
+          style={[styles.generateBtn, { backgroundColor: colors.primary, opacity: loading ? 0.72 : 1 }]}
           onPress={handleGenerate}
           disabled={loading}
         >
           {loading ? (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <ActivityIndicator color="#FFF" size="small" />
-              {!!loadingMsg && (
-                <Text style={[styles.generateBtnText, { fontSize: 12, opacity: 0.9 }]} numberOfLines={1}>
-                  {loadingMsg}
-                </Text>
-              )}
+              <Text style={[styles.generateBtnText, { fontSize: 14 }]}>Generating…</Text>
             </View>
           ) : (
             <>
@@ -1171,6 +1820,52 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, alignSelf: 'flex-start',
   },
   topicScopeText: { fontSize: 11, color: 'rgba(255,255,255,0.9)', fontWeight: '600', maxWidth: 260 },
+  modeSwitcherWrap: {
+    flexDirection: 'row',
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 4,
+    gap: 6,
+  },
+  modeSwitcherTab: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 10,
+  },
+  modeSwitcherText: {
+    fontSize: 13,
+    fontWeight: '700',
+    fontFamily: 'Inter_700Bold',
+  },
+  quickCountRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderTopWidth: 1,
+  },
+  quickCountChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 9,
+    borderWidth: 1,
+  },
+  quickCountText: {
+    fontSize: 11,
+    fontWeight: '700',
+    fontFamily: 'Inter_600SemiBold',
+  },
+  optBadgePill: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
   scrollContent: { padding: 16, gap: 12 },
   sectionLabel: {
     fontSize: 10, letterSpacing: 0.8,
@@ -1322,19 +2017,20 @@ const styles = StyleSheet.create({
   errorText: { flex: 1, fontSize: 13, fontFamily: 'Inter_400Regular' },
   bottomBar: {
     borderTopWidth: 1,
-    paddingHorizontal: 16, paddingTop: 12,
-    flexDirection: 'row', alignItems: 'center', gap: 14,
+    paddingHorizontal: 14, paddingTop: 12,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10,
   },
   totalsGroup: {
-    flex: 1, flexDirection: 'row', alignItems: 'center', gap: 14,
+    flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10,
   },
   totalItem: { alignItems: 'center', gap: 1 },
   totalDivider: { width: 1, height: 30 },
-  totalNum: { fontSize: 22, fontWeight: '800', fontFamily: 'Inter_700Bold' },
+  totalNum: { fontSize: 20, fontWeight: '800', fontFamily: 'Inter_700Bold' },
   totalLbl: { fontSize: 10, fontFamily: 'Inter_400Regular' },
   generateBtn: {
-    flexDirection: 'row', alignItems: 'center', gap: 6,
-    paddingHorizontal: 20, paddingVertical: 14, borderRadius: 16,
+    flexShrink: 0,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    paddingHorizontal: 16, paddingVertical: 13, borderRadius: 14,
   },
   generateBtnText: { color: '#FFF', fontSize: 15, fontWeight: '700', fontFamily: 'Inter_700Bold' },
 });

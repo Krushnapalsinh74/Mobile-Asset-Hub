@@ -2,13 +2,14 @@ import { useQuery } from '@tanstack/react-query';
 import { eduApi } from '@/services/api';
 import type { AppSettings } from '@/services/api';
 
-const SETTINGS_STALE_TIME = 1000 * 60 * 30; // 30 minutes
+const SETTINGS_STALE_TIME = 1000 * 15; // 15 seconds so live/test key switches apply immediately
 
 export function useAppSettings() {
   const query = useQuery<AppSettings>({
     queryKey: ['app-settings'],
     queryFn: () => eduApi.getSettings(),
     staleTime: SETTINGS_STALE_TIME,
+    refetchOnWindowFocus: true,
     retry: 2,
   });
 

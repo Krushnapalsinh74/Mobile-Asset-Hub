@@ -7,6 +7,7 @@ import { Alert, Linking, Platform, Pressable, StyleSheet, Text, View } from 'rea
 import { saveQuestions } from '@/store/questionStore';
 import { getId } from '@/services/api';
 import type { Subject, Chapter } from '@/services/api';
+import { KATEX_BASE_OPTIONS, normalizeMathEnvironment, preprocessLatexText } from '@/utils/latex';
 import katex from 'katex';
 
 const SUPER: Record<string, string> = {
@@ -343,22 +344,6 @@ function getActionConfig(actionType: string, params: Record<string, string>) {
         btnIcon: 'print-outline',
         color: '#D97706',
         route: '/chat',
-        params: {
-          subjectName: subject || undefined,
-          chapterName: chapter || undefined,
-        },
-      };
-    }
-    case 'flashcard': {
-      const parts = [subject, chapter, '3D Flip Cards'].filter(Boolean);
-      return {
-        title: 'Topic Revision Flashcards',
-        subtitle: parts.join(' • ') || 'Quick revision & formula mastery',
-        buttonText: 'Practice Flashcards',
-        icon: 'albums',
-        btnIcon: 'sparkles-outline',
-        color: '#D97706',
-        route: '/flashcard',
         params: {
           subjectName: subject || undefined,
           chapterName: chapter || undefined,
@@ -1068,7 +1053,7 @@ function escapeHtml(value: string): string {
   })[char] || char);
 }
 
-const CHEATSHEET_LATEX_PATTERN = /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\$(?!\$)(?:[^$\n\\]|\\.)*?\$|\\\(.+?\\\))/g;
+const CHEATSHEET_LATEX_PATTERN = /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|(?<!\\)\$(?!\$)(?:[^$\r\n\\]|\\.)+?(?<!\\)\$|\\\([\s\S]*?\\\))/g;
 
 function formatInlineHtmlNoMath(text: string): string {
   let s = escapeHtml(text);
@@ -1079,12 +1064,13 @@ function formatInlineHtmlNoMath(text: string): string {
 
 function renderTextWithKatex(text: string): string {
   if (!text) return '';
+  const safeText = preprocessLatexText(text);
   let html = '';
   let lastIndex = 0;
-  for (const match of text.matchAll(CHEATSHEET_LATEX_PATTERN)) {
+  for (const match of safeText.matchAll(CHEATSHEET_LATEX_PATTERN)) {
     const raw = match[0];
     const start = match.index ?? 0;
-    html += formatInlineHtmlNoMath(text.slice(lastIndex, start));
+    html += formatInlineHtmlNoMath(safeText.slice(lastIndex, start));
     const displayMode = raw.startsWith('$$') || raw.startsWith('\\[');
     const expression = raw.startsWith('$$')
       ? raw.slice(2, -2)
@@ -1092,18 +1078,17 @@ function renderTextWithKatex(text: string): string {
         ? raw.slice(2, -2)
         : raw.slice(1, -1);
     try {
-      html += katex.renderToString(expression.trim(), {
+      html += katex.renderToString(normalizeMathEnvironment(expression), {
+        ...KATEX_BASE_OPTIONS,
         displayMode,
-        throwOnError: false,
         output: 'html',
-        strict: false,
       });
     } catch {
       html += `<code class="math-code">${escapeHtml(expression)}</code>`;
     }
     lastIndex = start + raw.length;
   }
-  return html + formatInlineHtmlNoMath(text.slice(lastIndex));
+  return html + formatInlineHtmlNoMath(safeText.slice(lastIndex));
 }
 
 function ensureMathDelimiters(text: string): string {

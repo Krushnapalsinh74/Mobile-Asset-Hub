@@ -35,6 +35,7 @@ export default function SubjectsScreen() {
     savedQuestions,
     mistakeQuestions,
     isSubjectUnlocked,
+    aiStatus,
   } = useApp();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -51,40 +52,6 @@ export default function SubjectsScreen() {
     });
   }
 
-  const [mobileHeroSlide, setMobileHeroSlide] = useState(0);
-  const mobileHeroSlides = [
-    {
-      eyebrow: 'YOUR LEARNING DESK',
-      title: `Make today count, ${studentName || 'Learner'}.`,
-      description: 'One small step at a time brings you closer to your goals.',
-      action: 'Ask the AI tutor',
-      kind: 'books' as const,
-      icon: 'book' as const,
-    },
-    {
-      eyebrow: 'LEARN IT. SEE IT. REMEMBER IT.',
-      title: 'Turn big ideas into clear pictures.',
-      description: 'Explore visual notes and diagrams as you work through each topic.',
-      action: 'Explore subjects',
-      kind: 'photo' as const,
-      icon: 'images' as const,
-    },
-    {
-      eyebrow: 'YOUR NEXT LESSON, ON PLAY',
-      title: 'Watch a concept come to life.',
-      description: 'Build understanding one short lesson at a time.',
-      action: 'Find a lesson',
-      kind: 'video' as const,
-      icon: 'play' as const,
-    },
-  ];
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setMobileHeroSlide((current) => (current + 1) % mobileHeroSlides.length);
-    }, 6000);
-    return () => clearInterval(timer);
-  }, [mobileHeroSlides.length]);
-
   const { data: subjects = [], isLoading } = useQuery<Subject[]>({
     queryKey: ['subjects', boardId, standardId],
     queryFn: () => eduApi.getSubjects(boardId!, standardId!),
@@ -95,8 +62,12 @@ export default function SubjectsScreen() {
 
   const topPad = insets.top + (Platform.OS === 'web' ? 24 : 16);
   const tabBarHeight = isDesktop ? 24 : BOTTOM_TAB_INNER_HEIGHT + insets.bottom + (Platform.OS === 'web' ? 8 : 0);
-  const currentMobileHero = mobileHeroSlides[mobileHeroSlide];
   const featuredSubject = subjects.find((subject) => subject.id === lastStudied?.subjectId) ?? subjects[0];
+  const featuredProg = featuredSubject?.id ? subjectProgress[featuredSubject.id] : undefined;
+  const featuredExplored = featuredProg?.explored ?? 0;
+  const featuredPercent = featuredProg && featuredProg.total > 0
+    ? Math.min(100, Math.round((featuredProg.explored / featuredProg.total) * 100))
+    : 0;
   const mobileProgressTotals = Object.values(subjectProgress).reduce(
     (totals, progress) => ({
       explored: totals.explored + progress.explored,
@@ -124,6 +95,7 @@ export default function SubjectsScreen() {
         chatHistory={chatHistory}
         savedQuestions={savedQuestions}
         mistakeQuestions={mistakeQuestions}
+        aiStatus={aiStatus}
       />
     );
   }
@@ -165,74 +137,106 @@ export default function SubjectsScreen() {
 
         <View style={styles.px}>
           <LinearGradient
-            colors={mobileHeroSlide === 1 ? ['#526F67', '#344F49'] : mobileHeroSlide === 2 ? ['#4A596E', '#323E52'] : ['#C85C3E', '#9E3F2B']}
-            style={styles.mobileCarouselHero}
+            colors={['#C85C3E', '#A44732', '#7E2F1F']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.mobileCommandHero}
           >
-            <View style={styles.mobileHeroAccent} />
-            <View style={styles.mobileCarouselCopy}>
-              <Text style={styles.mobileHeroEyebrow}>{currentMobileHero.eyebrow}</Text>
-              <Text style={styles.mobileHeroTitle}>{currentMobileHero.title}</Text>
-              <Text style={styles.mobileHeroSubtitle}>{currentMobileHero.description}</Text>
+            <View style={styles.mobileCommandDecorOne} />
+            <View style={styles.mobileCommandDecorTwo} />
+
+            {/* Top Row: Clean Greeting + Floating AI Tutor Pill */}
+            <View style={styles.mobileCommandHeaderRow}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.mobileCommandWelcome} numberOfLines={1}>
+                  Hi, {studentName || 'Scholar'}! ✨
+                </Text>
+                <Text style={styles.mobileCommandSub} numberOfLines={1}>
+                  {standardName || boardName || 'Your Learning Space'}
+                </Text>
+              </View>
+
               <Pressable
-                style={styles.mobileHeroButton}
-                onPress={() => {
-                  if (currentMobileHero.kind === 'books') {
-                    router.push('/chat');
-                  } else if (featuredSubject) {
-                    router.push({ pathname: '/subject', params: { subjectId: featuredSubject.id, subjectName: featuredSubject.name } });
-                  } else {
-                    router.push('/subjects');
-                  }
-                }}
+                style={styles.mobileHeroAiPill}
+                onPress={() => router.push('/chat')}
               >
-                <Text style={styles.mobileHeroButtonText}>{currentMobileHero.action}</Text>
-                <Ionicons name="arrow-forward" size={15} color="#C85C3E" />
+                <Ionicons name={aiStatus?.code === 'AI_PREMIUM_REQUIRED' ? 'lock-closed' : 'sparkles'} size={13} color="#C85C3E" />
+                <Text style={styles.mobileHeroAiPillText}>
+                  {aiStatus && !aiStatus.aiEnabled
+                    ? 'AI Off'
+                    : aiStatus?.code === 'AI_PREMIUM_REQUIRED'
+                      ? 'AI PRO'
+                      : 'AI Tutor'}
+                </Text>
               </Pressable>
             </View>
-            <View style={styles.mobileCarouselArtwork}>
-              {currentMobileHero.kind === 'books' ? (
-                <>
-                  <View style={styles.mobileCarouselOrbit} />
-                  <View style={styles.mobileCarouselBook}><Ionicons name={currentMobileHero.icon} size={36} color="#C85C3E" /></View>
-                  <View style={styles.mobileCarouselBookStack}><View style={styles.mobileCarouselBookGold} /><View style={styles.mobileCarouselBookGreen} /><View style={styles.mobileCarouselBookPeach} /></View>
-                  <Ionicons name="sparkles" size={16} color="#F6D28B" style={styles.mobileCarouselSparkle} />
-                </>
-              ) : currentMobileHero.kind === 'photo' ? (
-                <>
-                  <View style={styles.mobilePhotoFrame} />
-                  <View style={styles.mobilePhotoSun} />
-                  <View style={styles.mobilePhotoHillBack} />
-                  <View style={styles.mobilePhotoHillFront} />
-                  <View style={styles.mobilePhotoTag}><Ionicons name="images-outline" size={10} color="#FFF8EF" /><Text style={styles.mobilePhotoTagText}>VISUAL NOTES</Text></View>
-                </>
-              ) : (
-                <View style={styles.mobileVideoFrame}>
-                  <Ionicons name="school-outline" size={35} color="rgba(255,248,239,0.78)" />
-                  <View style={styles.mobileVideoPlay}><Ionicons name="play" size={18} color="#42536B" /></View>
-                  <Text style={styles.mobileVideoLabel}>LESSON PREVIEW</Text>
-                  <View style={styles.mobileVideoProgress}><View style={styles.mobileVideoProgressFill} /></View>
+
+            {/* Middle Focus Block (Clean, Open, No Nested Boxes) */}
+            <View style={styles.mobileHeroFocusArea}>
+              <View style={styles.mobileFocusMetaRow}>
+                <View style={styles.mobileHeroSubjectPill}>
+                  <View style={styles.spotlightPulseDot} />
+                  <Text style={styles.mobileHeroSubjectPillText} numberOfLines={1}>
+                    {(featuredSubject?.name || 'CURRICULUM').toUpperCase()}
+                  </Text>
                 </View>
-              )}
+                <Text style={styles.mobileHeroMasteryText}>
+                  {featuredPercent}% Mastered
+                </Text>
+              </View>
+
+              <Text style={styles.mobileCommandFocusTitle} numberOfLines={1}>
+                {lastStudied?.chapterName ?? 'Explore Chapters & Lessons'}
+              </Text>
+
+              <View style={styles.mobileCompactProgressTrack}>
+                <View style={[styles.mobileHeroProgressFill, { width: `${featuredPercent}%` }]} />
+              </View>
+
+              <Text style={styles.mobileHeroStatsLine} numberOfLines={1}>
+                {mobileProgressTotals.explored} Lessons  •  {testHistory.length} Tests  •  {savedQuestions.length} Saved  •  {chatHistory.length} Chats
+              </Text>
             </View>
-            <View style={styles.mobileCarouselControls}>
+
+            {/* Bottom 3 Spacious Modern Action Pills */}
+            <View style={styles.mobileCompactActionsRow}>
               <Pressable
-                style={styles.mobileCarouselArrow}
-                onPress={() => setMobileHeroSlide((mobileHeroSlide + mobileHeroSlides.length - 1) % mobileHeroSlides.length)}
-                accessibilityLabel="Previous featured item"
-              ><Ionicons name="chevron-back" size={14} color="#FFF8EF" /></Pressable>
-              {mobileHeroSlides.map((slide, index) => (
-                <Pressable
-                  key={slide.kind}
-                  style={[styles.mobileCarouselDot, index === mobileHeroSlide && styles.mobileCarouselDotActive]}
-                  onPress={() => setMobileHeroSlide(index)}
-                  accessibilityLabel={`Show featured item ${index + 1}`}
-                />
-              ))}
+                style={styles.mobileCompactPrimaryBtn}
+                onPress={() =>
+                  featuredSubject
+                    ? router.push({ pathname: '/chapters', params: { subjectId: featuredSubject.id, subjectName: featuredSubject.name } })
+                    : router.push('/onboarding' as any)
+                }
+              >
+                <Ionicons name="play" size={14} color="#9E3F2B" />
+                <Text style={styles.mobileCompactPrimaryBtnText}>
+                  {featuredSubject ? 'Resume' : 'Get Started'}
+                </Text>
+              </Pressable>
+
               <Pressable
-                style={styles.mobileCarouselArrow}
-                onPress={() => setMobileHeroSlide((mobileHeroSlide + 1) % mobileHeroSlides.length)}
-                accessibilityLabel="Next featured item"
-              ><Ionicons name="chevron-forward" size={14} color="#FFF8EF" /></Pressable>
+                style={styles.mobileCompactSecBtn}
+                onPress={() =>
+                  featuredSubject
+                    ? router.push({ pathname: '/chapters', params: { subjectId: featuredSubject.id, subjectName: featuredSubject.name, mode: 'test' } })
+                    : router.push('/subjects')
+                }
+              >
+                <Ionicons name="trophy-outline" size={14} color="#FFF8EF" />
+                <Text style={styles.mobileCompactSecBtnText}>Quiz</Text>
+              </Pressable>
+
+              <Pressable
+                style={styles.mobileCompactSecBtn}
+                onPress={() =>
+                  featuredSubject
+                    ? router.push({ pathname: '/chapters', params: { subjectId: featuredSubject.id, subjectName: featuredSubject.name, mode: 'pdf' } })
+                    : router.push('/subjects')
+                }
+              >
+                <Ionicons name="document-text-outline" size={14} color="#FFF8EF" />
+                <Text style={styles.mobileCompactSecBtnText}>Paper</Text>
+              </Pressable>
             </View>
           </LinearGradient>
         </View>
@@ -268,13 +272,31 @@ export default function SubjectsScreen() {
             </View>
             {isLoading && subjects.length === 0 ? (
               <View style={[styles.subjectsScroll, isDesktop && styles.desktopSubjectsScroll]}><Text style={{ color: '#76645B' }}>Loading subjects...</Text></View>
+            ) : subjects.length === 0 ? (
+              <View style={[styles.px, { marginTop: 4 }]}>
+                <View style={{ backgroundColor: '#FFFDF9', borderRadius: 18, borderWidth: 1, borderColor: '#E8DFD5', padding: 18, gap: 10 }}>
+                  <Text style={{ fontSize: 14, fontWeight: '700', color: '#3D2D27' }}>
+                    No subjects found for {boardName || 'this Board'} • {standardName || 'Class'}
+                  </Text>
+                  <Text style={{ fontSize: 12, color: '#76645B' }}>
+                    Select your Educational Board and Class to view available subjects.
+                  </Text>
+                  <Pressable
+                    onPress={() => router.push('/onboarding' as any)}
+                    style={{ backgroundColor: '#C85C3E', borderRadius: 12, paddingVertical: 11, paddingHorizontal: 14, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', gap: 6 }}
+                  >
+                    <Ionicons name="school-outline" size={16} color="#FFF" />
+                    <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 13 }}>Select Board & Class</Text>
+                  </Pressable>
+                </View>
+              </View>
             ) : isDesktop ? (
               <View style={[styles.subjectsScroll, styles.desktopSubjectsScroll]}>
                 {subjects?.map((sub, index) => (
                   <Pressable
                     key={sub.id}
                     style={styles.desktopSubjectCard}
-                    onPress={() => router.push({ pathname: '/subject', params: { subjectId: sub.id, subjectName: sub.name } })}
+                    onPress={() => router.push({ pathname: '/chapters', params: { subjectId: sub.id, subjectName: sub.name } })}
                   >
                     <View style={[styles.subjectIconWrap, styles.desktopSubjectIcon]}>
                       <Ionicons name={index % 2 === 0 ? 'library' : 'flask'} size={24} color="#C85C3E" />
@@ -288,16 +310,19 @@ export default function SubjectsScreen() {
                 ))}
               </View>
             ) : (
-              <ScrollView horizontal style={styles.subjectsScroll} showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 20, gap: 12, paddingBottom: 8 }}>
+              <View style={styles.mobileSubjectsGrid}>
                 {subjects?.map((sub) => {
                   const key = sub.id ?? sub.name;
                   const isSelected = mobileSelectedSubjects.has(key);
+                  const colWidth = subjects.length === 1
+                    ? Math.max(160, width - 40)
+                    : Math.max(130, Math.floor((width - 52) / 2));
                   return (
                     <Pressable
                       key={sub.id}
                       style={[
                         styles.subjectCard,
-                        subjects.length === 1 && { width: Math.max(160, width - 40) },
+                        { width: colWidth },
                         isSelected && { borderColor: '#C85C3E', borderWidth: 2, backgroundColor: '#FFF5EE' },
                       ]}
                       onPress={() => {
@@ -305,7 +330,7 @@ export default function SubjectsScreen() {
                           toggleMobileSubject(key);
                           return;
                         }
-                        router.push({ pathname: '/subject', params: { subjectId: sub.id, subjectName: sub.name } });
+                        router.push({ pathname: '/chapters', params: { subjectId: sub.id, subjectName: sub.name } });
                       }}
                       onLongPress={() => {
                         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -327,7 +352,7 @@ export default function SubjectsScreen() {
                           </View>
                         )}
                       </View>
-                      <Text style={[styles.subjectCardTitle, isSelected && { color: '#C85C3E' }]} numberOfLines={1}>
+                      <Text style={[styles.subjectCardTitle, isSelected && { color: '#C85C3E' }]} numberOfLines={2}>
                         {sub.name}
                       </Text>
                       <Text style={styles.mobileSubjectMeta}>
@@ -336,7 +361,7 @@ export default function SubjectsScreen() {
                     </Pressable>
                   );
                 })}
-              </ScrollView>
+              </View>
             )}
           </View>
 
@@ -428,8 +453,8 @@ export default function SubjectsScreen() {
                   const sIds = list.map((s) => s.id ?? '').filter(Boolean).join(',');
                   const sNames = list.map((s) => s.name).join('|||');
                   router.push({
-                    pathname: '/test-config',
-                    params: { subjectId: sIds, subjectName: sNames },
+                    pathname: '/chapters',
+                    params: { subjectId: sIds, subjectName: sNames, mode: 'test' },
                   });
                 }}
               >
@@ -459,6 +484,7 @@ function DesktopHome({
   testHistory,
   chatHistory,
   savedQuestions,
+  aiStatus,
 }: {
   isSubjectUnlocked?: (id: any) => boolean;
   studentName?: string | null;
@@ -473,6 +499,7 @@ function DesktopHome({
   chatHistory: ChatSession[];
   savedQuestions: SavedQuestion[];
   mistakeQuestions?: import("@/context/AppContext").MistakeQuestion[];
+  aiStatus?: import("@/services/api").StudentAiStatus | null;
 }) {
   const [searchText, setSearchText] = useState('');
   const [selectMode, setSelectMode] = useState(false);
@@ -581,15 +608,16 @@ function DesktopHome({
           <View style={styles.desktopNavLeft}>
             <Image
               source={KNOWLEDGE_PARK_LOGO_IMAGE}
-              style={{ width: 180, height: 44, marginRight: 8 }}
+              style={styles.desktopLogoImg}
               resizeMode="contain"
             />
-            <View style={styles.desktopBoardPill}>
+            <Pressable style={styles.desktopBoardPill} onPress={() => router.push('/onboarding' as any)}>
               <View style={styles.desktopBoardDot} />
-              <Text style={styles.desktopBoardText} numberOfLines={1}>
-                {boardName || 'Curriculum'} • {standardName || 'Standard'}
+              <Text style={styles.desktopBoardText} numberOfLines={1} ellipsizeMode="tail">
+                {boardName || 'Select Board'} • {standardName || 'Select Class'}
               </Text>
-            </View>
+              <Ionicons name="chevron-down" size={13} color="#9E3F2B" style={{ marginLeft: 2, flexShrink: 0 }} />
+            </Pressable>
           </View>
 
           <View style={styles.desktopSearchWrap}>
@@ -641,8 +669,14 @@ function DesktopHome({
               style={({ hovered }: any) => [styles.desktopNavLink, hovered && styles.desktopNavLinkHovered]}
               onPress={() => router.push('/chat')}
             >
-              <Ionicons name="chatbubble-ellipses-outline" size={17} color="#9333EA" />
-              <Text style={[styles.desktopNavLinkText, { color: '#9333EA' }]}>AI Tutor</Text>
+              <Ionicons name={aiStatus?.code === 'AI_PREMIUM_REQUIRED' ? 'lock-closed-outline' : 'chatbubble-ellipses-outline'} size={17} color="#9333EA" />
+              <Text style={[styles.desktopNavLinkText, { color: '#9333EA' }]}>
+                {aiStatus && !aiStatus.aiEnabled
+                  ? 'AI Off'
+                  : aiStatus?.code === 'AI_PREMIUM_REQUIRED'
+                    ? 'AI Tutor · PRO'
+                    : 'AI Tutor'}
+              </Text>
             </Pressable>
 
             <Pressable
@@ -652,8 +686,10 @@ function DesktopHome({
               <View style={styles.desktopAvatarWrap}>
                 <Ionicons name="person" size={16} color="#C85C3E" />
               </View>
-              <Text style={styles.desktopStudentName}>{studentName || 'Learner'}</Text>
-              <Ionicons name="chevron-down" size={13} color="#8B786D" />
+              <Text style={styles.desktopStudentName} numberOfLines={1} ellipsizeMode="tail">
+                {studentName || 'Learner'}
+              </Text>
+              <Ionicons name="chevron-down" size={13} color="#8B786D" style={{ flexShrink: 0 }} />
             </Pressable>
           </View>
         </View>
@@ -804,8 +840,14 @@ function DesktopHome({
                   ]}
                   onPress={() => router.push('/chat')}
                 >
-                  <Ionicons name="sparkles" size={14} color="#C85C3E" />
-                  <Text style={styles.heroAiBtnText}>Ask AI Tutor</Text>
+                  <Ionicons name={aiStatus?.code === 'AI_PREMIUM_REQUIRED' ? 'lock-closed' : 'sparkles'} size={14} color="#C85C3E" />
+                  <Text style={styles.heroAiBtnText}>
+                    {aiStatus && !aiStatus.aiEnabled
+                      ? 'AI Disabled'
+                      : aiStatus?.code === 'AI_PREMIUM_REQUIRED'
+                        ? 'Ask AI Tutor (PRO)'
+                        : 'Ask AI Tutor'}
+                  </Text>
                   <Ionicons name="arrow-forward" size={13} color="#C85C3E" />
                 </Pressable>
               </View>
@@ -860,6 +902,15 @@ function DesktopHome({
                 </View>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                   <Pressable
+                    style={styles.desktopSelectToggleBtn}
+                    onPress={() => router.push('/onboarding' as any)}
+                  >
+                    <Ionicons name="school-outline" size={15} color="#9E3F2B" />
+                    <Text style={[styles.desktopSelectToggleBtnText, { color: '#9E3F2B' }]}>
+                      Change Board / Class
+                    </Text>
+                  </Pressable>
+                  <Pressable
                     style={[styles.desktopSelectToggleBtn, selectMode && styles.desktopSelectToggleBtnActive]}
                     onPress={() => {
                       if (selectMode) {
@@ -888,6 +939,35 @@ function DesktopHome({
               {isLoading && visibleSubjects.length === 0 ? (
                 <View style={styles.emptyCard}>
                   <Text style={styles.emptyCardText}>Loading your curriculum...</Text>
+                </View>
+              ) : visibleSubjects.length === 0 ? (
+                <View style={[styles.emptyCard, { gap: 12, paddingVertical: 28 }]}>
+                  <Ionicons name="school-outline" size={34} color="#C85C3E" />
+                  <Text style={{ fontSize: 16, fontWeight: '800', color: '#3D2D27', textAlign: 'center' }}>
+                    {searchText.trim()
+                      ? `No subjects matched "${searchText.trim()}"`
+                      : `No subjects found under ${boardName || 'this Board'} • ${standardName || 'Class'}`}
+                  </Text>
+                  <Text style={styles.emptyCardText}>
+                    Click below to choose your Educational Board and Class / Standard to load your subjects.
+                  </Text>
+                  <Pressable
+                    onPress={() => router.push('/onboarding' as any)}
+                    style={{
+                      backgroundColor: '#C85C3E',
+                      paddingHorizontal: 18,
+                      paddingVertical: 11,
+                      borderRadius: 12,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 8,
+                    }}
+                  >
+                    <Ionicons name="options-outline" size={16} color="#FFF" />
+                    <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 14 }}>
+                      Select Board & Class
+                    </Text>
+                  </Pressable>
                 </View>
               ) : (
                 <View style={styles.subjectsBentoGrid}>
@@ -922,7 +1002,7 @@ function DesktopHome({
                               return;
                             }
                             router.push({
-                              pathname: '/subject',
+                              pathname: '/chapters',
                               params: { subjectId: subject.id, subjectName: subject.name },
                             });
                           }}
@@ -987,20 +1067,7 @@ function DesktopHome({
                             onPress={() =>
                               router.push({
                                 pathname: '/chapters',
-                                params: { subjectId: subject.id, subjectName: subject.name, mode: 'explanation' },
-                              })
-                            }
-                          >
-                            <Ionicons name="bulb-outline" size={13} color="#4F936C" />
-                            <Text style={styles.subjectMiniActionText}>Notes</Text>
-                          </Pressable>
-
-                          <Pressable
-                            style={styles.subjectMiniAction}
-                            onPress={() =>
-                              router.push({
-                                pathname: '/test-config',
-                                params: { subjectId: subject.id, subjectName: subject.name },
+                                params: { subjectId: subject.id, subjectName: subject.name, mode: 'test' },
                               })
                             }
                           >
@@ -1012,8 +1079,8 @@ function DesktopHome({
                             style={styles.subjectMiniAction}
                             onPress={() =>
                               router.push({
-                                pathname: '/questions-pdf',
-                                params: { subjectId: subject.id, subjectName: subject.name },
+                                pathname: '/chapters',
+                                params: { subjectId: subject.id, subjectName: subject.name, mode: 'pdf' },
                               })
                             }
                           >
@@ -1039,16 +1106,16 @@ function DesktopHome({
                     icon: 'trophy-outline',
                     color: '#F59E0B',
                     bg: '#FEF3C7',
-                    route: '/test-config',
+                    route: continueSubject
+                      ? { pathname: '/chapters', params: { subjectId: continueSubject.id, subjectName: continueSubject.name, mode: 'test' } }
+                      : '/subjects',
                   },
                   {
-                    title: 'Concept Study Guides',
-                    icon: 'bulb-outline',
-                    color: '#4F936C',
-                    bg: '#D1FAE5',
-                    route: continueSubject
-                      ? { pathname: '/chapters', params: { subjectId: continueSubject.id, subjectName: continueSubject.name, mode: 'explanation' } }
-                      : '/subjects',
+                    title: 'Saved Doubts & Notes',
+                    icon: 'bookmark-outline',
+                    color: '#7C3AED',
+                    bg: '#F3E8FF',
+                    route: '/saved',
                   },
                   {
                     title: 'Exam Paper Generator',
@@ -1056,7 +1123,7 @@ function DesktopHome({
                     color: '#4388BA',
                     bg: '#E0F2FE',
                     route: continueSubject
-                      ? { pathname: '/questions-pdf', params: { subjectId: continueSubject.id, subjectName: continueSubject.name } }
+                      ? { pathname: '/chapters', params: { subjectId: continueSubject.id, subjectName: continueSubject.name, mode: 'pdf' } }
                       : '/subjects',
                   },
                   {
@@ -1247,10 +1314,11 @@ function DesktopHome({
                   const sIds = list.map((s) => s.id ?? '').filter(Boolean).join(',');
                   const sNames = list.map((s) => s.name).join('|||');
                   router.push({
-                    pathname: '/test-config',
+                    pathname: '/chapters',
                     params: {
                       subjectId: sIds,
                       subjectName: sNames,
+                      mode: 'test',
                     },
                   });
                 }}
@@ -1330,14 +1398,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 12,
-    paddingHorizontal: 20,
+    width: '100%',
+    maxWidth: '100%',
+    overflow: 'hidden',
+    paddingVertical: 10,
+    paddingHorizontal: 16,
     backgroundColor: '#FFFDF9',
     borderRadius: 18,
     borderWidth: 1,
     borderColor: '#EDE4DA',
     marginBottom: 20,
-    gap: 16,
+    gap: 10,
     ...Platform.select({
       web: { boxShadow: '0 2px 10px rgba(61,45,39,0.04)' },
       default: { elevation: 1 },
@@ -1346,7 +1417,14 @@ const styles = StyleSheet.create({
   desktopNavLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 8,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  desktopLogoImg: {
+    width: 148,
+    height: 36,
+    flexShrink: 0,
   },
   desktopLogoWrap: {
     width: 38,
@@ -1378,23 +1456,28 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 20,
-    marginLeft: 8,
+    maxWidth: 260,
+    flexShrink: 1,
+    minWidth: 0,
   },
   desktopBoardDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
     backgroundColor: '#C85C3E',
+    flexShrink: 0,
   },
   desktopBoardText: {
     fontSize: 11,
     fontWeight: '700',
     color: '#785A4E',
+    flexShrink: 1,
+    minWidth: 0,
   },
   desktopSearchWrap: {
     flex: 1,
-    maxWidth: 480,
-    minWidth: 180,
+    maxWidth: 320,
+    minWidth: 110,
     height: 38,
     flexDirection: 'row',
     alignItems: 'center',
@@ -1418,21 +1501,22 @@ const styles = StyleSheet.create({
   desktopNavRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 6,
+    flexShrink: 0,
   },
   desktopStreakBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 4,
     backgroundColor: '#FFF0EB',
     borderWidth: 1,
     borderColor: '#F8DACF',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
     borderRadius: 16,
   },
   desktopStreakIcon: {
-    fontSize: 14,
+    fontSize: 13,
   },
   desktopStreakLabel: {
     fontSize: 11,
@@ -1442,8 +1526,8 @@ const styles = StyleSheet.create({
   desktopNavLink: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
+    gap: 5,
+    paddingHorizontal: 8,
     paddingVertical: 7,
     borderRadius: 12,
   },
@@ -1472,29 +1556,35 @@ const styles = StyleSheet.create({
   desktopProfileBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 7,
     paddingHorizontal: 9,
     paddingVertical: 5,
     borderRadius: 20,
     backgroundColor: '#FAF4ED',
     borderWidth: 1,
     borderColor: '#EBE0D5',
+    maxWidth: 175,
+    flexShrink: 1,
+    minWidth: 0,
   },
   desktopProfileBtnHovered: {
     backgroundColor: '#F3E9DD',
   },
   desktopAvatarWrap: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
     backgroundColor: '#F6DFD2',
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   desktopStudentName: {
     fontSize: 12,
     fontWeight: '700',
     color: '#3D2D27',
+    flexShrink: 1,
+    minWidth: 0,
   },
 
   /* ── HERO STRIP ── */
@@ -1998,7 +2088,7 @@ const styles = StyleSheet.create({
     ...Platform.select({
       web: {
         display: 'grid' as any,
-        gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 340px))' as any,
+        gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' as any,
         gap: '16px' as any,
       },
     }),
@@ -2007,12 +2097,11 @@ const styles = StyleSheet.create({
     ...Platform.select({
       web: {
         width: '100%' as any,
-        maxWidth: 340,
-        minWidth: 280,
+        minWidth: 0,
       },
       default: {
-        width: 300,
-        minWidth: 260,
+        width: '48%' as any,
+        minWidth: 0,
       },
     }),
     backgroundColor: '#FFFDF9',
@@ -2679,6 +2768,14 @@ const styles = StyleSheet.create({
   progressBarBg: { height: 7, backgroundColor: '#EAD8CC', borderRadius: 4, overflow: 'hidden' },
   progressBarFill: { height: '100%', backgroundColor: '#C85C3E', borderRadius: 4 },
   
+  mobileSubjectsGrid: {
+    width: '100%',
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    paddingHorizontal: 20,
+    gap: 12,
+    paddingBottom: 8,
+  },
   subjectCard: { width: 160, minHeight: 128, backgroundColor: '#FFFDF9', borderRadius: 18, padding: 14, alignItems: 'stretch', borderWidth: 1, borderColor: '#EFE3D8', shadowColor: '#3D2D27', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.05, shadowRadius: 8, elevation: 2 },
   mobileSubjectCardTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 11 },
   subjectIconWrap: { width: 40, height: 40, borderRadius: 13, backgroundColor: '#F6DFD2', alignItems: 'center', justifyContent: 'center' },
@@ -2902,5 +2999,167 @@ const styles = StyleSheet.create({
     color: '#FFF',
     fontSize: 12,
     fontWeight: '800',
+  },
+
+  /* Mobile Command Center Hero (Modern Spacious Compact Card) */
+  mobileCommandHero: {
+    borderRadius: 22,
+    padding: 16,
+    overflow: 'hidden',
+    position: 'relative',
+    ...Platform.select({
+      web: { boxShadow: '0 10px 26px rgba(158, 63, 43, 0.22)' },
+      default: { elevation: 5 },
+    }),
+  },
+  mobileCommandDecorOne: {
+    position: 'absolute',
+    top: -45,
+    right: -35,
+    width: 140,
+    height: 140,
+    borderRadius: 70,
+    backgroundColor: 'rgba(255, 248, 239, 0.08)',
+  },
+  mobileCommandDecorTwo: {
+    position: 'absolute',
+    bottom: -55,
+    left: -30,
+    width: 130,
+    height: 130,
+    borderRadius: 65,
+    backgroundColor: 'rgba(255, 248, 239, 0.05)',
+  },
+  mobileCommandHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  mobileCommandWelcome: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: '#FFF8EF',
+    letterSpacing: -0.3,
+  },
+  mobileCommandSub: {
+    fontSize: 11.5,
+    color: '#FBD9CA',
+    fontWeight: '500',
+    marginTop: 2,
+  },
+  mobileHeroAiPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#FFF8EF',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 20,
+    ...Platform.select({
+      web: { boxShadow: '0 3px 10px rgba(0, 0, 0, 0.14)' },
+      default: { elevation: 2 },
+    }),
+  },
+  mobileHeroAiPillText: {
+    color: '#C85C3E',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  mobileHeroFocusArea: {
+    marginTop: 14,
+    marginBottom: 14,
+  },
+  mobileFocusMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  mobileHeroSubjectPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(0, 0, 0, 0.18)',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 12,
+  },
+  mobileHeroSubjectPillText: {
+    color: '#FED7AA',
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+  },
+  mobileHeroMasteryText: {
+    color: '#FFF8EF',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  mobileCommandFocusTitle: {
+    fontSize: 19,
+    fontWeight: '800',
+    color: '#FFF8EF',
+    marginTop: 8,
+    letterSpacing: -0.3,
+  },
+  mobileCompactProgressTrack: {
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    overflow: 'hidden',
+    marginTop: 9,
+    marginBottom: 7,
+  },
+  mobileHeroProgressFill: {
+    height: '100%',
+    borderRadius: 3,
+    backgroundColor: '#34D399',
+  },
+  mobileHeroStatsLine: {
+    fontSize: 11,
+    color: 'rgba(255, 248, 239, 0.85)',
+    fontWeight: '600',
+  },
+  mobileCompactActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  mobileCompactPrimaryBtn: {
+    flex: 1.3,
+    height: 39,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#FFF8EF',
+    borderRadius: 12,
+    ...Platform.select({
+      web: { boxShadow: '0 3px 10px rgba(0, 0, 0, 0.14)' },
+      default: { elevation: 2 },
+    }),
+  },
+  mobileCompactPrimaryBtnText: {
+    color: '#9E3F2B',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  mobileCompactSecBtn: {
+    flex: 1,
+    height: 39,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255, 248, 239, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 248, 239, 0.24)',
+    borderRadius: 12,
+  },
+  mobileCompactSecBtnText: {
+    color: '#FFF8EF',
+    fontSize: 12.5,
+    fontWeight: '700',
   },
 });

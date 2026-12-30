@@ -32,32 +32,24 @@ const ACTIONS: ActionConfig[] = [
     route: '/chapters',
   },
   {
-    key: 'explanation',
-    label: 'Explanation',
-    desc: 'Deep-dive study guide and notes for any concept',
-    tag: 'Study Guide',
-    icon: 'bulb-outline',
-    color: '#4F936C',
-    route: '/chapters',
-    extra: { mode: 'explanation' },
-  },
-  {
     key: 'test',
     label: 'Live Test',
-    desc: 'AI-generated questions and timed practice to test yourself',
+    desc: 'Select chapter(s) first, then start a timed practice quiz',
     tag: 'Practice Quiz',
     icon: 'trophy-outline',
     color: '#F59E0B',
-    route: '/test-config',
+    route: '/chapters',
+    extra: { mode: 'test' },
   },
   {
     key: 'questions-pdf',
     label: 'Questions to PDF',
-    desc: 'Create a custom printable question sheet with answer key',
+    desc: 'Select chapter(s) first to build a printable exam paper',
     tag: 'Exam Paper',
     icon: 'document-text-outline',
     color: '#4388BA',
-    route: '/questions-pdf',
+    route: '/chapters',
+    extra: { mode: 'pdf' },
   },
   {
     key: 'chat',
@@ -242,8 +234,8 @@ export default function SubjectScreen() {
                       onPress={() => {
                         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                         router.push({
-                          pathname: '/test-config',
-                          params: { subjectId, subjectName },
+                          pathname: '/chapters',
+                          params: { subjectId, subjectName, mode: 'test' },
                         });
                       }}
                     >
@@ -454,7 +446,7 @@ export default function SubjectScreen() {
                   </Text>
                   <Pressable
                     style={({ hovered }: any) => [styles.paperPromoBtn, hovered && styles.paperPromoBtnHovered]}
-                    onPress={() => router.push({ pathname: '/questions-pdf', params: { subjectId, subjectName } })}
+                    onPress={() => router.push({ pathname: '/chapters', params: { subjectId, subjectName, mode: 'pdf' } })}
                   >
                     <Text style={styles.paperPromoBtnText}>Build Question Paper</Text>
                     <Ionicons name="arrow-forward" size={14} color="#1D4ED8" />

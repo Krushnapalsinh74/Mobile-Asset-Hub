@@ -1,12 +1,13 @@
 import { useApp } from '@/context/AppContext';
 import { useColors } from '@/hooks/useColors';
-import { localApi } from '@/services/api';
+import { exchangeStudentToken, localApi, subscriptionApi } from '@/services/api';
 import { firebaseAuth } from '@/services/firebase';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as WebBrowser from 'expo-web-browser';
+import { useQueryClient } from '@tanstack/react-query';
 import { GoogleAuthProvider, signInWithPopup, signInWithEmailAndPassword } from 'firebase/auth';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -40,7 +41,8 @@ export default function LoginScreen() {
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const { setStudent, boardId, standardId, activePlanId, setActivePlan } = useApp();
+  const { applyLoginSession } = useApp();
+  const queryClient = useQueryClient();
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
@@ -139,23 +141,16 @@ export default function LoginScreen() {
 
     if (authenticated) {
       try {
+        await exchangeStudentToken(cleanEmail, displayName);
         const profile = await localApi.getProfile(cleanEmail).catch(() => null);
         if (profile?.name && profile.name !== 'Student') {
           displayName = profile.name;
         }
-
-        await setStudent(displayName, cleanEmail);
-
-        if (profile?.activePlanId) {
-          await setActivePlan(profile.activePlanId);
-        }
-
-        localApi.saveProfile({ email: cleanEmail, name: displayName }).catch(() => {});
-        router.replace(
-          profile?.boardId && profile?.standardId
-            ? '/subjects'
-            : (boardId && standardId ? '/subjects' : '/onboarding')
-        );
+        const hasBoard = await applyLoginSession(displayName, cleanEmail, profile);
+        const sub = await subscriptionApi.getStatus().catch(() => null);
+        queryClient.removeQueries({ queryKey: ['user-profile'] });
+        queryClient.removeQueries({ queryKey: ['subjects'] });
+        router.replace((!hasBoard ? '/onboarding' : sub?.hasActivePlan ? '/subjects' : '/payment') as any);
       } catch (e: any) {
         setError(e.message || 'Login failed during session setup.');
       } finally {
@@ -179,12 +174,17 @@ export default function LoginScreen() {
           throw new Error('Google did not return an email address.');
         }
 
-        await setStudent(result.user.displayName || 'Student', googleEmail);
+        await exchangeStudentToken(googleEmail, result.user.displayName || 'Student');
         const profile = await localApi.getProfile(googleEmail).catch(() => null);
-        if (profile?.activePlanId) {
-          await setActivePlan(profile.activePlanId);
-        }
-        router.replace(profile?.boardId && profile?.standardId ? '/subjects' : '/onboarding');
+        const hasBoard = await applyLoginSession(
+          result.user.displayName || profile?.name || 'Student',
+          googleEmail,
+          profile
+        );
+        const sub = await subscriptionApi.getStatus().catch(() => null);
+        queryClient.removeQueries({ queryKey: ['user-profile'] });
+        queryClient.removeQueries({ queryKey: ['subjects'] });
+        router.replace((!hasBoard ? '/onboarding' : sub?.hasActivePlan ? '/subjects' : '/payment') as any);
         return;
       }
 
@@ -207,13 +207,17 @@ export default function LoginScreen() {
           const googleEmail = userInfo.email ?? '';
 
           if (googleEmail) {
-            await setStudent('Student', googleEmail);
+            await exchangeStudentToken(googleEmail, userInfo.name || 'Student');
             const profile = await localApi.getProfile(googleEmail).catch(() => null);
-            
-            if (profile?.activePlanId) {
-              await setActivePlan(profile.activePlanId);
-            }
-            router.replace(profile?.boardId && profile?.standardId ? '/subjects' : '/onboarding');
+            const hasBoard = await applyLoginSession(
+              userInfo.name || profile?.name || 'Student',
+              googleEmail,
+              profile
+            );
+            const sub = await subscriptionApi.getStatus().catch(() => null);
+            queryClient.removeQueries({ queryKey: ['user-profile'] });
+            queryClient.removeQueries({ queryKey: ['subjects'] });
+            router.replace((!hasBoard ? '/onboarding' : sub?.hasActivePlan ? '/subjects' : '/payment') as any);
           } else {
             setError('Could not get your Google email.');
           }

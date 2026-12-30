@@ -1,11 +1,22 @@
 import { useApp } from '@/context/AppContext';
-import { subscriptionApi } from '@/services/api';
+import {
+  Board,
+  Standard,
+  exchangeStudentToken,
+  getPublicCurriculumBootstrap,
+  localApi,
+  registerManualStudent,
+  subscriptionApi,
+} from '@/services/api';
 import { firebaseAuth } from '@/services/firebase';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router, useLocalSearchParams } from 'expo-router';
-import { createUserWithEmailAndPassword, updateProfile } from 'firebase/auth';
-import { useEffect, useRef, useState } from 'react';
+import * as Haptics from 'expo-haptics';
+import * as WebBrowser from 'expo-web-browser';
+import { useQueryClient } from '@tanstack/react-query';
+import { GoogleAuthProvider, createUserWithEmailAndPassword, signInWithPopup, updateProfile } from 'firebase/auth';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   ActivityIndicator,
@@ -24,15 +35,33 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KNOWLEDGE_PARK_LOGO_IMAGE, APP_SUB_TAGLINE } from '@/constants/branding';
 
+WebBrowser.maybeCompleteAuthSession();
+const GOOGLE_WEB_CLIENT_ID = '1027948040827-ouksn0up2tr78jg3df4norvnhvio4eg4.apps.googleusercontent.com';
+
+const getId = (item: { id?: string | number; _id?: string } | null | undefined): string =>
+  item ? String(item.id ?? item._id ?? '') : '';
+
 export default function RegisterScreen() {
-  const { planId } = useLocalSearchParams<{ planId: string }>();
-  const [selectedPlanId, setSelectedPlanId] = useState<string | number | undefined>(planId);
+  useLocalSearchParams<{ planId: string }>();
   const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+
+  const [boards, setBoards] = useState<Board[]>([]);
+  const [allStandards, setAllStandards] = useState<Standard[]>([]);
+  const [selectedBoard, setSelectedBoard] = useState<Board | null>(null);
+  const [selectedStandard, setSelectedStandard] = useState<Standard | null>(null);
+  const [loadingCurriculum, setLoadingCurriculum] = useState(true);
+
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState('');
 
+  const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const isDesktop = Platform.OS === 'web' && width >= 900;
@@ -41,17 +70,26 @@ export default function RegisterScreen() {
   const formEntrance = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    if (!planId) {
-      subscriptionApi
-        .getPlans()
-        .then((plans) => {
-          if (plans && plans.length > 0) {
-            setSelectedPlanId(plans[0].id);
-          }
-        })
-        .catch(() => {});
-    }
-  }, [planId]);
+    let active = true;
+    getPublicCurriculumBootstrap()
+      .then((res) => {
+        if (!active) return;
+        setBoards(res.boards || []);
+        setAllStandards(res.standards || []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingCurriculum(false);
+      });
+    return () => { active = false; };
+  }, []);
+
+  const filteredStandards = useMemo(() => {
+    if (!selectedBoard) return [];
+    const bid = getId(selectedBoard);
+    const matching = allStandards.filter((s) => String((s as any).boardId ?? '') === bid);
+    return matching.length > 0 ? matching : allStandards;
+  }, [allStandards, selectedBoard]);
 
   useEffect(() => {
     const animation = Animated.stagger(90, [
@@ -81,39 +119,55 @@ export default function RegisterScreen() {
     transform: [{ translateY: formEntrance.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) }],
   };
 
-  const { setStudent } = useApp();
+  const { applyLoginSession } = useApp();
 
   const handleRegister = async () => {
     const cleanName = name.trim();
-    const cleanEmail = email.trim();
+    const cleanPhone = phone.trim();
+    const cleanEmail = email.trim().toLowerCase();
     const cleanPassword = password.trim();
+    const cleanConfirm = confirmPassword.trim();
 
-    if (!cleanName || !cleanEmail || !cleanPassword) {
-      setError('All fields are required.');
+    if (!cleanName || !cleanPhone || !cleanEmail || !cleanPassword || !cleanConfirm) {
+      setError('Please fill in Full Name, Phone Number, Email, and Password.');
+      return;
+    }
+    const phoneDigits = cleanPhone.replace(/\D/g, '');
+    if (phoneDigits.length < 10) {
+      setError('Please enter a valid 10-digit phone number.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError('Please enter a valid email address.');
       return;
     }
     if (cleanPassword.length < 6) {
       setError('Password must be at least 6 characters.');
       return;
     }
-
-    const effectivePlanId = planId || selectedPlanId || '1';
+    if (cleanPassword !== cleanConfirm) {
+      setError('Passwords do not match.');
+      return;
+    }
+    if (boards.length > 0 && (!selectedBoard || !selectedStandard)) {
+      setError('Please select your Educational Board and Class / Grade.');
+      return;
+    }
 
     setLoading(true);
     setError('');
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
     try {
       // 1. Create user in Firebase Auth
-      let fbUserCreated = false;
       try {
         const userCred = await createUserWithEmailAndPassword(firebaseAuth, cleanEmail, cleanPassword);
         if (userCred.user) {
           await updateProfile(userCred.user, { displayName: cleanName });
-          fbUserCreated = true;
         }
       } catch (fbErr: any) {
         if (fbErr.code === 'auth/email-already-in-use') {
-          setError('An account with this email already exists. Please log in.');
+          setError('An account with this email already exists. Please sign in.');
           setLoading(false);
           return;
         } else if (fbErr.code === 'auth/weak-password') {
@@ -129,39 +183,99 @@ export default function RegisterScreen() {
         }
       }
 
-      // 2. Establish student session in app context
-      await setStudent(cleanName, cleanEmail);
-
-      // 3. Register user with subscription/backend API
-      const res = await subscriptionApi.register({
+      // 2. Register full student profile in backend DB & get per-student JWT
+      const regRes = await registerManualStudent({
         name: cleanName,
         email: cleanEmail,
         password: cleanPassword,
-        planId: effectivePlanId,
-      }).catch((err) => {
-        if (!fbUserCreated) throw err;
-        return null;
+        phone: cleanPhone,
+        boardId: selectedBoard ? getId(selectedBoard) : null,
+        boardName: selectedBoard?.name || null,
+        standardId: selectedStandard ? getId(selectedStandard) : null,
+        standardName: selectedStandard?.name || null,
       });
 
-      if (res?.order?.id) {
-        router.push({
-          pathname: '/checkout',
-          params: {
-            orderId: res.order.id,
-            amount: res.order.amount.toString(),
-            currency: res.order.currency,
-            token: res.token,
-            email: cleanEmail,
-            name: cleanName,
-          },
-        });
-      } else {
-        router.replace('/onboarding');
-      }
+      const hasBoard = await applyLoginSession(cleanName, cleanEmail, regRes.user);
+      const sub = await subscriptionApi.getStatus().catch(() => null);
+      queryClient.removeQueries({ queryKey: ['user-profile'] });
+      queryClient.removeQueries({ queryKey: ['subjects'] });
+      router.replace((!hasBoard ? '/onboarding' : sub?.hasActivePlan ? '/subjects' : '/payment') as any);
     } catch (e: any) {
       setError(e.message || 'Registration failed. Please try again.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setError('');
+    setGoogleLoading(true);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    try {
+      if (Platform.OS === 'web') {
+        const provider = new GoogleAuthProvider();
+        provider.addScope('profile');
+        provider.addScope('email');
+        const result = await signInWithPopup(firebaseAuth, provider);
+        const googleEmail = result.user.email;
+        if (!googleEmail) {
+          throw new Error('Google did not return an email address.');
+        }
+
+        await exchangeStudentToken(googleEmail, result.user.displayName || 'Student');
+        const profile = await localApi.getProfile(googleEmail).catch(() => null);
+        const hasBoard = await applyLoginSession(
+          result.user.displayName || profile?.name || 'Student',
+          googleEmail,
+          profile
+        );
+        const sub = await subscriptionApi.getStatus().catch(() => null);
+        queryClient.removeQueries({ queryKey: ['user-profile'] });
+        queryClient.removeQueries({ queryKey: ['subjects'] });
+        router.replace((!hasBoard ? '/onboarding' : sub?.hasActivePlan ? '/subjects' : '/payment') as any);
+        return;
+      }
+
+      const redirectUri = typeof window !== 'undefined'
+        ? window.location.origin
+        : 'com.knowledgepark.app:/oauth2redirect/google';
+
+      const scope = encodeURIComponent('openid profile email');
+      const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${GOOGLE_WEB_CLIENT_ID}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=token&scope=${scope}`;
+      const result = await WebBrowser.openAuthSessionAsync(authUrl, redirectUri);
+
+      if (result.type === 'success' && result.url) {
+        const fragment = result.url.split('#')[1] ?? '';
+        const params = Object.fromEntries(new URLSearchParams(fragment));
+        const accessToken = params['access_token'];
+
+        if (accessToken) {
+          const userRes = await fetch(`https://www.googleapis.com/oauth2/v3/userinfo?access_token=${accessToken}`);
+          const userInfo = await userRes.json();
+          const googleEmail = userInfo.email ?? '';
+
+          if (googleEmail) {
+            await exchangeStudentToken(googleEmail, userInfo.name || 'Student');
+            const profile = await localApi.getProfile(googleEmail).catch(() => null);
+            const hasBoard = await applyLoginSession(
+              userInfo.name || profile?.name || 'Student',
+              googleEmail,
+              profile
+            );
+            const sub = await subscriptionApi.getStatus().catch(() => null);
+            queryClient.removeQueries({ queryKey: ['user-profile'] });
+            queryClient.removeQueries({ queryKey: ['subjects'] });
+            router.replace((!hasBoard ? '/onboarding' : sub?.hasActivePlan ? '/subjects' : '/payment') as any);
+          } else {
+            setError('Could not get your Google email.');
+          }
+        }
+      }
+    } catch (e: any) {
+      const code = typeof e?.code === 'string' ? ` (${e.code})` : '';
+      setError(`${e?.message || 'Google sign-up failed.'}${code}`);
+    } finally {
+      setGoogleLoading(false);
     }
   };
 
@@ -182,7 +296,7 @@ export default function RegisterScreen() {
       <ScrollView
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
-        scrollEnabled={!isDesktop}
+        scrollEnabled={true}
         contentContainerStyle={[
           styles.scroll,
           isCompactMobile && styles.compactScroll,
@@ -322,13 +436,35 @@ export default function RegisterScreen() {
             </View>
             <Text style={[styles.title, isCompactMobile && styles.compactTitle]}>Create Account</Text>
             <Text style={[styles.subtitle, isCompactMobile && styles.compactSubtitle]}>
-              Join KnowledgePark and start learning today.
+              Sign up with Google or create your account manually with all student details.
             </Text>
+          </View>
+
+          {/* Equal-Priority Google Option */}
+          <Pressable
+            style={styles.googleButton}
+            onPress={handleGoogleSignIn}
+            disabled={googleLoading || loading}
+          >
+            {googleLoading ? (
+              <ActivityIndicator color="#4285F4" />
+            ) : (
+              <>
+                <Ionicons name="logo-google" size={18} color="#EA4335" />
+                <Text style={styles.googleButtonText}>Continue with Google</Text>
+              </>
+            )}
+          </Pressable>
+
+          <View style={styles.dividerWrap}>
+            <View style={styles.dividerLine} />
+            <Text style={styles.dividerText}>OR REGISTER MANUALLY</Text>
+            <View style={styles.dividerLine} />
           </View>
 
           <View style={[styles.formFields, isDesktop && styles.desktopFormFields]}>
             <View style={[styles.fieldGroup, isDesktop && styles.desktopFieldGroup]}>
-              <Text style={styles.label}>Full Name</Text>
+              <Text style={styles.label}>Full Name *</Text>
               <View style={[styles.inputWrap, isCompactMobile && styles.compactInputWrap, isDesktop && styles.desktopInputWrap]}>
                 <Ionicons name="person-outline" size={18} color="#76645B" />
                 <TextInput
@@ -338,13 +474,29 @@ export default function RegisterScreen() {
                   value={name}
                   onChangeText={setName}
                   autoCapitalize="words"
-                  editable={!loading}
+                  editable={!loading && !googleLoading}
                 />
               </View>
             </View>
 
             <View style={[styles.fieldGroup, isDesktop && styles.desktopFieldGroup]}>
-              <Text style={styles.label}>Email Address</Text>
+              <Text style={styles.label}>Phone Number *</Text>
+              <View style={[styles.inputWrap, isCompactMobile && styles.compactInputWrap, isDesktop && styles.desktopInputWrap]}>
+                <Ionicons name="call-outline" size={18} color="#76645B" />
+                <TextInput
+                  style={styles.input}
+                  placeholder="10-digit mobile number"
+                  placeholderTextColor="#A49186"
+                  value={phone}
+                  onChangeText={setPhone}
+                  keyboardType="phone-pad"
+                  editable={!loading && !googleLoading}
+                />
+              </View>
+            </View>
+
+            <View style={[styles.fieldGroup, isDesktop && styles.desktopFieldGroup]}>
+              <Text style={styles.label}>Email Address *</Text>
               <View style={[styles.inputWrap, isCompactMobile && styles.compactInputWrap, isDesktop && styles.desktopInputWrap]}>
                 <Ionicons name="mail-outline" size={18} color="#76645B" />
                 <TextInput
@@ -355,24 +507,98 @@ export default function RegisterScreen() {
                   onChangeText={setEmail}
                   keyboardType="email-address"
                   autoCapitalize="none"
-                  editable={!loading}
+                  editable={!loading && !googleLoading}
                 />
               </View>
             </View>
 
+            {boards.length > 0 && (
+              <View style={[styles.fieldGroup, isDesktop && styles.desktopFieldGroup]}>
+                <Text style={styles.label}>Educational Board *</Text>
+                <View style={styles.chipRow}>
+                  {boards.map((b) => {
+                    const bId = getId(b);
+                    const active = getId(selectedBoard) === bId;
+                    return (
+                      <Pressable
+                        key={bId}
+                        onPress={() => {
+                          setSelectedBoard(b);
+                          setSelectedStandard(null);
+                        }}
+                        style={[styles.chip, active && styles.chipActive]}
+                      >
+                        <Text style={[styles.chipText, active && styles.chipTextActive]}>{b.name}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
+
+            {selectedBoard && filteredStandards.length > 0 && (
+              <View style={[styles.fieldGroup, isDesktop && styles.desktopFieldGroup]}>
+                <Text style={styles.label}>Class / Grade *</Text>
+                <View style={styles.chipRow}>
+                  {filteredStandards.map((s) => {
+                    const sId = getId(s);
+                    const active = getId(selectedStandard) === sId;
+                    return (
+                      <Pressable
+                        key={sId}
+                        onPress={() => setSelectedStandard(s)}
+                        style={[styles.chip, active && styles.chipActive]}
+                      >
+                        <Text style={[styles.chipText, active && styles.chipTextActive]}>{s.name}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
+
+            {loadingCurriculum && boards.length === 0 && (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 }}>
+                <ActivityIndicator size="small" color="#C85C3E" />
+                <Text style={{ fontSize: 12, color: '#76645B' }}>Loading boards & classes...</Text>
+              </View>
+            )}
+
             <View style={[styles.fieldGroup, isDesktop && styles.desktopFieldGroup]}>
-              <Text style={styles.label}>Password</Text>
+              <Text style={styles.label}>Password *</Text>
               <View style={[styles.inputWrap, isCompactMobile && styles.compactInputWrap, isDesktop && styles.desktopInputWrap]}>
                 <Ionicons name="lock-closed-outline" size={18} color="#76645B" />
                 <TextInput
                   style={styles.input}
-                  placeholder="Create a password"
+                  placeholder="Minimum 6 characters"
                   placeholderTextColor="#A49186"
                   value={password}
                   onChangeText={setPassword}
-                  secureTextEntry
-                  editable={!loading}
+                  secureTextEntry={!showPassword}
+                  editable={!loading && !googleLoading}
                 />
+                <Pressable onPress={() => setShowPassword(!showPassword)}>
+                  <Ionicons name={showPassword ? 'eye-outline' : 'eye-off-outline'} size={18} color="#76645B" />
+                </Pressable>
+              </View>
+            </View>
+
+            <View style={[styles.fieldGroup, isDesktop && styles.desktopFieldGroup]}>
+              <Text style={styles.label}>Confirm Password *</Text>
+              <View style={[styles.inputWrap, isCompactMobile && styles.compactInputWrap, isDesktop && styles.desktopInputWrap]}>
+                <Ionicons name="shield-checkmark-outline" size={18} color="#76645B" />
+                <TextInput
+                  style={styles.input}
+                  placeholder="Re-enter your password"
+                  placeholderTextColor="#A49186"
+                  value={confirmPassword}
+                  onChangeText={setConfirmPassword}
+                  secureTextEntry={!showConfirmPassword}
+                  editable={!loading && !googleLoading}
+                />
+                <Pressable onPress={() => setShowConfirmPassword(!showConfirmPassword)}>
+                  <Ionicons name={showConfirmPassword ? 'eye-outline' : 'eye-off-outline'} size={18} color="#76645B" />
+                </Pressable>
               </View>
             </View>
           </View>
@@ -384,25 +610,17 @@ export default function RegisterScreen() {
                 <Text style={styles.errorText}>{error}</Text>
               </View>
             )}
-            {!planId && (
-              <View style={styles.planNotice}>
-                <Ionicons name="information-circle-outline" size={18} color="#8E422E" />
-                <Text style={styles.planNoticeText}>
-                  Plan selection is temporarily unavailable. You can sign in while payment setup is being moved to the admin website.
-                </Text>
-              </View>
-            )}
 
             <Pressable
-              style={[styles.button, isCompactMobile && styles.compactButton, isDesktop && styles.desktopButton, { opacity: loading || !planId ? 0.7 : 1 }]}
+              style={[styles.button, isCompactMobile && styles.compactButton, isDesktop && styles.desktopButton, { opacity: loading || googleLoading ? 0.7 : 1 }]}
               onPress={handleRegister}
-              disabled={loading || !planId}
+              disabled={loading || googleLoading}
             >
               <LinearGradient colors={['#C85C3E', '#B84F35']} style={styles.buttonGrad}>
                 {loading ? <ActivityIndicator color="#FFFFFF" /> : (
                   <>
-                    <Text style={styles.buttonText}>{planId ? 'Continue to Payment' : 'Plan selection unavailable'}</Text>
-                    {planId && <Ionicons name="arrow-forward" size={18} color="#FFFFFF" />}
+                    <Text style={styles.buttonText}>Create Account & Continue</Text>
+                    <Ionicons name="arrow-forward" size={18} color="#FFFFFF" />
                   </>
                 )}
               </LinearGradient>
@@ -718,7 +936,34 @@ const styles = StyleSheet.create({
   buttonText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
   loginLink: { flexDirection: 'row', justifyContent: 'center', marginTop: 20 },
   compactLoginLink: { marginTop: 14 },
-  desktopLoginLink: { marginTop: 32 },
+  desktopLoginLink: { marginTop: 22 },
   loginPrompt: { color: '#76645B', fontSize: 13 },
   loginAction: { color: '#C85C3E', fontSize: 13, fontWeight: '700' },
+  googleButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    height: 50,
+    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: '#DFD1C3',
+  },
+  googleButtonText: { color: '#3D2D27', fontSize: 15, fontWeight: '700' },
+  dividerWrap: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 16, marginBottom: 4 },
+  dividerLine: { flex: 1, height: 1, backgroundColor: '#E5DAD0' },
+  dividerText: { fontSize: 10, fontWeight: '800', color: '#8B786B', letterSpacing: 0.7 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: '#FBF8F4',
+    borderWidth: 1,
+    borderColor: '#DFD1C3',
+  },
+  chipActive: { backgroundColor: '#FFF0E8', borderColor: '#C85C3E' },
+  chipText: { fontSize: 12, fontWeight: '600', color: '#5A4A42' },
+  chipTextActive: { color: '#9E3F2B', fontWeight: '800' },
 });

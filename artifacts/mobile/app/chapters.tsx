@@ -143,6 +143,55 @@ export default function ChaptersScreen() {
   );
 
   const getKey = (c: TaggedChapter) => `${c._subjectId}::${getId(c)}`;
+  const allFilteredSelected =
+    filteredChapters.length > 0 && filteredChapters.every((c) => selectedChapters.has(getKey(c)));
+
+  function toggleSelectAllChapters() {
+    if (filteredChapters.length === 0) return;
+    Haptics.selectionAsync();
+    const targetKeys = filteredChapters.map((c) => getKey(c));
+
+    if (allFilteredSelected) {
+      const targetSet = new Set(targetKeys);
+      setSelectedChapters((prev) => {
+        const next = new Set(prev);
+        targetKeys.forEach((k) => next.delete(k));
+        return next;
+      });
+      setSelectedChapterMetaMap((prev) => {
+        const next = { ...prev };
+        targetKeys.forEach((k) => delete next[k]);
+        return next;
+      });
+      setSelectedTopics((prev) => {
+        const next = new Set(prev);
+        Array.from(next).forEach((tKey) => {
+          const prefix = tKey.split('::').slice(0, 2).join('::');
+          if (targetSet.has(prefix)) next.delete(tKey);
+        });
+        return next;
+      });
+    } else {
+      setSelectedChapters((prev) => {
+        const next = new Set(prev);
+        targetKeys.forEach((k) => next.add(k));
+        return next;
+      });
+      setSelectedChapterMetaMap((prev) => {
+        const next = { ...prev };
+        filteredChapters.forEach((c) => {
+          const k = getKey(c);
+          next[k] = {
+            chapterId: getId(c),
+            chapterName: c.name,
+            subjectId: c._subjectId,
+            subjectName: c._subjectName,
+          };
+        });
+        return next;
+      });
+    }
+  }
 
   function toggleExpand(chKey: string) {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -512,8 +561,16 @@ export default function ChaptersScreen() {
 
     const cIds = selectedList.map((c) => getId(c)).join(',');
     const cNames = selectedList.map((c) => c.name).join('|||');
-    const sIds = selectedList.map((c) => c._subjectId).join(',');
-    const sNames = selectedList.map((c) => c._subjectName).join('|||');
+    const uniqueSubIds = Array.from(new Set(selectedList.map((c) => c._subjectId).filter(Boolean)));
+    const uniqueSubNames = Array.from(new Set(selectedList.map((c) => c._subjectName).filter(Boolean)));
+    const sIds =
+      uniqueSubIds.length <= 1
+        ? (uniqueSubIds[0] ?? '')
+        : selectedList.map((c) => c._subjectId).join(',');
+    const sNames =
+      uniqueSubNames.length <= 1
+        ? (uniqueSubNames[0] ?? '')
+        : selectedList.map((c) => c._subjectName).join('|||');
 
     const topicNamesByChapter = selectedList
       .map((c) => {
@@ -552,8 +609,8 @@ export default function ChaptersScreen() {
 
     const cIds = selectedList.map((c) => getId(c)).join(',');
     const cNames = selectedList.map((c) => c.name).join('|||');
-    const sIds = selectedList.map((c) => c._subjectId).join(',');
-    const sNames = selectedList.map((c) => c._subjectName).join('|||');
+    const sIds = Array.from(new Set(selectedList.map((c) => c._subjectId).filter(Boolean))).join(',');
+    const sNames = Array.from(new Set(selectedList.map((c) => c._subjectName).filter(Boolean))).join('|||');
 
     router.push({
       pathname: '/questions-pdf',
@@ -564,62 +621,6 @@ export default function ChaptersScreen() {
         chapterName: cNames,
       },
     });
-  }
-
-  function handleLaunchFlashcards() {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setIsDetailsExpanded(false);
-    const selectedList = allChapters.filter((c) => {
-      const chKey = getKey(c);
-      return selectedChapters.has(chKey) || Array.from(selectedTopics).some((k) => k.startsWith(`${chKey}::`));
-    });
-
-    if (selectedList[0]) {
-      const firstChapter = selectedList[0];
-      const chKey = getKey(firstChapter);
-      const topicKeysForCh = Array.from(selectedTopics).filter((k) => k.startsWith(`${chKey}::`));
-      const firstTopicKey = topicKeysForCh[0];
-      const firstTopicMeta = firstTopicKey ? selectedTopicMetaMap[firstTopicKey] : null;
-
-      router.push({
-        pathname: '/flashcard',
-        params: {
-          subjectId: firstChapter._subjectId,
-          subjectName: firstChapter._subjectName,
-          chapterId: getId(firstChapter),
-          chapterName: firstChapter.name,
-          ...(firstTopicMeta ? { topicId: firstTopicMeta.topicId, topicName: firstTopicMeta.topicName } : {}),
-        },
-      });
-    }
-  }
-
-  function handleLaunchExplanation() {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setIsDetailsExpanded(false);
-    const selectedList = allChapters.filter((c) => {
-      const chKey = getKey(c);
-      return selectedChapters.has(chKey) || Array.from(selectedTopics).some((k) => k.startsWith(`${chKey}::`));
-    });
-
-    if (selectedList[0]) {
-      const firstChapter = selectedList[0];
-      const chKey = getKey(firstChapter);
-      const topicKeysForCh = Array.from(selectedTopics).filter((k) => k.startsWith(`${chKey}::`));
-      const firstTopicKey = topicKeysForCh[0];
-      const firstTopicMeta = firstTopicKey ? selectedTopicMetaMap[firstTopicKey] : null;
-
-      router.push({
-        pathname: '/explanation',
-        params: {
-          subjectId: firstChapter._subjectId,
-          subjectName: firstChapter._subjectName,
-          chapterId: getId(firstChapter),
-          chapterName: firstChapter.name,
-          ...(firstTopicMeta ? { topicId: firstTopicMeta.topicId, topicName: firstTopicMeta.topicName } : {}),
-        },
-      });
-    }
   }
 
   function handleLaunchChat() {
@@ -700,64 +701,19 @@ export default function ChaptersScreen() {
         </View>
       </View>
 
-      {/* ── MASTER BANNER ── */}
-      {!isMultiSubject && (
-        <View style={styles.bannerContainer}>
-          <View style={styles.masterBanner}>
-            <View style={styles.masterBannerTextWrap}>
-              <Text style={styles.masterBannerTitle}>Master {displayTitle}</Text>
-              <Text style={styles.masterBannerSub}>
-                Click any chapter to drop down its topics. Check individual topics or entire chapters to practice quizzes and build papers.
-              </Text>
-            </View>
-            <View style={styles.masterBannerIconWrap}>
-              <Ionicons name="planet" size={60} color="#A5B4FC" style={{ opacity: 0.8 }} />
-            </View>
-          </View>
-        </View>
-      )}
-
-      {/* ── SEARCH ── */}
-      <View style={styles.searchWrap}>
-        <View style={styles.searchBar}>
-          <Ionicons name="search" size={18} color="#A49186" />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search chapters or topics..."
-            placeholderTextColor="#A49186"
-            value={search}
-            onChangeText={setSearch}
-          />
-          {search.length > 0 && (
-            <Pressable onPress={() => setSearch('')}>
-              <Ionicons name="close-circle" size={16} color="#A49186" />
-            </Pressable>
-          )}
-        </View>
-      </View>
-
-      {/* ── LIST HEADER ── */}
-      <View style={styles.listHeaderRow}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-          <Text style={styles.listTitle}>All Chapters ({allChapters.length})</Text>
-          <Text style={styles.listHint}>Click chapter to reveal topics</Text>
-        </View>
-        <View style={styles.boardSelect}>
-          <Text style={styles.boardSelectText}>CBSE {standardName || 'Class 11'}</Text>
-          <Ionicons name="chevron-down" size={12} color="#C85C3E" style={{ marginLeft: 4 }} />
-        </View>
-      </View>
-
       {isLoading ? (
         <View style={styles.center}>
           <ActivityIndicator size="large" color="#C85C3E" />
         </View>
       ) : (
         <FlatList
+          style={{ flex: 1, minHeight: 0 }}
           data={filteredChapters}
           keyExtractor={(item) => getKey(item)}
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={{
             paddingHorizontal: 20,
+            paddingTop: 14,
             paddingBottom: insets.bottom + (hasAnySelection ? 120 : 80),
             gap: 14,
             maxWidth: 1200,
@@ -765,6 +721,99 @@ export default function ChaptersScreen() {
             alignSelf: 'center',
           }}
           showsVerticalScrollIndicator={false}
+          ListHeaderComponent={
+            <View style={{ gap: 14 }}>
+              {/* ── COMPULSORY CHAPTER PROMPT ── */}
+              <View style={styles.masterBanner}>
+                <View style={styles.masterBannerTextWrap}>
+                  <Text style={styles.masterBannerTitle}>
+                    {mode === 'test'
+                      ? `Select Chapter(s) for Live Test`
+                      : mode === 'pdf'
+                        ? `Select Chapter(s) for Question Paper PDF`
+                        : `Select Chapter(s) in ${displayTitle}`}
+                  </Text>
+                  <Text style={styles.masterBannerSub}>
+                    {mode === 'test' || mode === 'pdf'
+                      ? `Compulsory step: check 1 or more chapters (or expand a chapter to pick specific topics) before continuing.`
+                      : `Check 1 or more chapters (or expand a chapter to pick topics) to launch Practice Quiz, Question Paper PDF, or AI Tutor.`}
+                  </Text>
+                </View>
+                <View style={styles.masterBannerIconWrap}>
+                  <Ionicons name="planet" size={60} color="#A5B4FC" style={{ opacity: 0.8 }} />
+                </View>
+              </View>
+
+              {/* ── SEARCH ── */}
+              <View style={styles.searchBar}>
+                <Ionicons name="search" size={18} color="#A49186" />
+                <TextInput
+                  style={styles.searchInput}
+                  placeholder="Search chapters or topics..."
+                  placeholderTextColor="#A49186"
+                  value={search}
+                  onChangeText={setSearch}
+                />
+                {search.length > 0 && (
+                  <Pressable onPress={() => setSearch('')}>
+                    <Ionicons name="close-circle" size={16} color="#A49186" />
+                  </Pressable>
+                )}
+              </View>
+
+              {/* ── LIST HEADER ── */}
+              <View style={styles.listHeaderRow}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, flexWrap: 'wrap' }}>
+                  <Text style={styles.listTitle}>All Chapters ({allChapters.length})</Text>
+                  <Text style={styles.listHint}>Click chapter to reveal topics</Text>
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  {filteredChapters.length > 0 && (
+                    <Pressable
+                      onPress={toggleSelectAllChapters}
+                      style={({ pressed, hovered }: any) => [
+                        {
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 5,
+                          paddingHorizontal: 10,
+                          paddingVertical: 6,
+                          borderRadius: 10,
+                          borderWidth: 1,
+                          borderColor: allFilteredSelected ? '#C85C3E' : '#DFD2C5',
+                          backgroundColor: allFilteredSelected ? '#C85C3E' : '#FFF',
+                          ...(Platform.OS === 'web' ? { cursor: 'pointer' as any } : {}),
+                        },
+                        hovered && !allFilteredSelected && { backgroundColor: '#FAF5EF' },
+                        pressed && { opacity: 0.85 },
+                      ]}
+                      accessibilityLabel={allFilteredSelected ? 'Deselect all chapters' : 'Select all chapters'}
+                    >
+                      <Ionicons
+                        name={allFilteredSelected ? 'checkbox' : 'square-outline'}
+                        size={14}
+                        color={allFilteredSelected ? '#FFF' : '#C85C3E'}
+                      />
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '700',
+                          color: allFilteredSelected ? '#FFF' : '#3D2D27',
+                        }}
+                      >
+                        {allFilteredSelected ? 'Deselect All' : 'Select All'}
+                      </Text>
+                    </Pressable>
+                  )}
+                  <View style={styles.boardSelect}>
+                    <Text style={styles.boardSelectText} numberOfLines={1}>
+                      {standardName || 'Class 11'}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+            </View>
+          }
           renderItem={({ item, index }) => {
             const chKey = getKey(item);
             const isExpanded = expandedChapters.has(chKey);
@@ -847,15 +896,27 @@ export default function ChaptersScreen() {
               <Ionicons name="chevron-up" size={12} color="#FFF" />
             </Pressable>
 
-            {!isMobile && (
-              <Pressable
-                style={({ hovered }: any) => [styles.smallDockQuizBtn, hovered && styles.smallDockQuizBtnHovered]}
-                onPress={handleLaunchQuiz}
-              >
-                <Ionicons name="trophy-outline" size={14} color="#FFF" />
-                <Text style={styles.smallDockQuizBtnText}>Practice Quiz</Text>
-              </Pressable>
-            )}
+            <Pressable
+              style={({ hovered }: any) => [
+                styles.smallDockQuizBtn,
+                mode === 'pdf' && { backgroundColor: '#2563EB' },
+                hovered && styles.smallDockQuizBtnHovered,
+              ]}
+              onPress={mode === 'pdf' ? handleLaunchPaper : handleLaunchQuiz}
+            >
+              <Ionicons
+                name={mode === 'pdf' ? 'print-outline' : 'trophy-outline'}
+                size={14}
+                color="#FFF"
+              />
+              <Text style={styles.smallDockQuizBtnText}>
+                {mode === 'pdf'
+                  ? 'Continue to PDF'
+                  : isMobile
+                    ? 'Continue'
+                    : 'Practice Quiz'}
+              </Text>
+            </Pressable>
           </View>
         </View>
       )}
@@ -1048,59 +1109,7 @@ export default function ChaptersScreen() {
                     <Ionicons name="arrow-forward" size={18} color="#2563EB" />
                   </Pressable>
 
-                  {/* 3. FLASHCARDS */}
-                  <Pressable
-                    style={({ hovered }: any) => [
-                      styles.actionBigCard,
-                      { borderLeftColor: '#7C3AED' },
-                      hovered && styles.actionBigCardHovered,
-                    ]}
-                    onPress={handleLaunchFlashcards}
-                  >
-                    <View style={[styles.actionBigIconWrap, { backgroundColor: '#F5F3FF' }]}>
-                      <Ionicons name="albums-outline" size={24} color="#7C3AED" />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <View style={styles.actionBigCardHeader}>
-                        <Text style={styles.actionBigTitle}>Flashcards Revision</Text>
-                        <View style={[styles.actionTagBadge, { backgroundColor: '#F5F3FF' }]}>
-                          <Text style={[styles.actionTagBadgeText, { color: '#6D28D9' }]}>Speed Review</Text>
-                        </View>
-                      </View>
-                      <Text style={styles.actionBigDesc}>
-                        Flip through interactive question & formula cards for rapid memorization
-                      </Text>
-                    </View>
-                    <Ionicons name="arrow-forward" size={18} color="#7C3AED" />
-                  </Pressable>
-
-                  {/* 4. CONCEPT EXPLANATION */}
-                  <Pressable
-                    style={({ hovered }: any) => [
-                      styles.actionBigCard,
-                      { borderLeftColor: '#10B981' },
-                      hovered && styles.actionBigCardHovered,
-                    ]}
-                    onPress={handleLaunchExplanation}
-                  >
-                    <View style={[styles.actionBigIconWrap, { backgroundColor: '#ECFDF5' }]}>
-                      <Ionicons name="book-outline" size={24} color="#059669" />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <View style={styles.actionBigCardHeader}>
-                        <Text style={styles.actionBigTitle}>Study Guide & Notes</Text>
-                        <View style={[styles.actionTagBadge, { backgroundColor: '#ECFDF5' }]}>
-                          <Text style={[styles.actionTagBadgeText, { color: '#047857' }]}>Theory</Text>
-                        </View>
-                      </View>
-                      <Text style={styles.actionBigDesc}>
-                        Read detailed theory, solved examples, formula sheets, and concept breakdowns
-                      </Text>
-                    </View>
-                    <Ionicons name="arrow-forward" size={18} color="#059669" />
-                  </Pressable>
-
-                  {/* 5. AI TUTOR DOUBT SOLVER */}
+                  {/* 3. AI TUTOR DOUBT SOLVER */}
                   <Pressable
                     style={({ hovered }: any) => [
                       styles.actionBigCard,
@@ -1339,7 +1348,11 @@ function ChapterAccordionItem({
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#F4EEE5' },
+  root: {
+    flex: 1,
+    backgroundColor: '#F4EEE5',
+    ...(Platform.OS === 'web' ? { height: '100%' as any, overflow: 'hidden' as any } : {}),
+  },
 
   header: {
     paddingHorizontal: 20,
@@ -1439,11 +1452,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 20,
-    marginBottom: 12,
-    maxWidth: 1200,
+    gap: 10,
+    marginBottom: 2,
     width: '100%',
-    alignSelf: 'center',
   },
   listTitle: { fontSize: 15, fontWeight: '800', color: '#3D2D27' },
   listHint: { fontSize: 11, fontWeight: '600', color: '#A49186' },

@@ -111,13 +111,24 @@ export default function ClassroomSlidesScreen() {
   const currentQ = questions[currentIndex];
   const isDark = theme === 'dark';
 
-  const cleanOption = (text: string) => {
-    return text.replace(/^(?:\(?[A-Ea-e]\)?[.:\-]\s*|\(?[A-Ea-e]\)\s*)/, '').trim();
+  const coerceSlideText = (val: unknown): string => {
+    if (typeof val === 'string') return val;
+    if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+    if (val && typeof val === 'object') {
+      const obj = val as Record<string, unknown>;
+      const c = obj.text ?? obj.label ?? obj.value ?? obj.content ?? obj.name ?? obj.question ?? obj.answer ?? obj.id;
+      if (c !== undefined && c !== null && typeof c !== 'object') return String(c);
+    }
+    return '';
+  };
+
+  const cleanOption = (text: unknown) => {
+    return coerceSlideText(text).replace(/^(?:\(?[A-Ea-e]\)?[.:\-]\s*|\(?[A-Ea-e]\)\s*)/, '').trim();
   };
 
   const getCorrectLetter = (q?: Question): string | null => {
     if (!q || !q.answer) return null;
-    const trimmed = q.answer.trim();
+    const trimmed = coerceSlideText(q.answer).trim();
     const match = trimmed.match(/^([A-E])(?:[).:]|$)/i);
     if (match?.[1]) return match[1].toUpperCase();
     if (q.options?.length) {
@@ -526,7 +537,7 @@ export default function ClassroomSlidesScreen() {
                       ]}
                       numberOfLines={2}
                     >
-                      {q.question.replace(/[$#*_]/g, '')}
+                      {coerceSlideText(q.question).replace(/[$#*_]/g, '')}
                     </Text>
                   </Pressable>
                 );

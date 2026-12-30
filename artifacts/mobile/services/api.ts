@@ -1,23 +1,60 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { sendGroqChat } from "./groq";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Yunora / kpark-edu.web.app — curriculum backend
+// Yunora / kpark-edu.web.app — curriculum & student subscription backend
 // ─────────────────────────────────────────────────────────────────────────────
 const YUNORA_BASE = "https://kpark-edu.web.app/api";
-const YUNORA_EMAIL = process.env.EXPO_PUBLIC_YUNORA_EMAIL ?? "admin@kpark.com";
-const YUNORA_PASSWORD = process.env.EXPO_PUBLIC_YUNORA_PASSWORD ?? "admin123";
+
+export class PlanError extends Error {
+  status: number;
+  code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+type PlanRequiredListener = (info: { code: string; message: string }) => void;
+type QuotaUpdatedListener = () => void;
+const _planRequiredListeners = new Set<PlanRequiredListener>();
+const _quotaUpdatedListeners = new Set<QuotaUpdatedListener>();
+
+export function onPlanRequired(cb: PlanRequiredListener) {
+  _planRequiredListeners.add(cb);
+  return () => { _planRequiredListeners.delete(cb); };
+}
+
+export function onQuotaUpdated(cb: QuotaUpdatedListener) {
+  _quotaUpdatedListeners.add(cb);
+  return () => { _quotaUpdatedListeners.delete(cb); };
+}
+
+function emitPlanRequired(info: { code: string; message: string }) {
+  _planRequiredListeners.forEach((cb) => {
+    try { cb(info); } catch {}
+  });
+}
+
+function emitQuotaUpdated() {
+  _quotaUpdatedListeners.forEach((cb) => {
+    try { cb(); } catch {}
+  });
+}
 
 interface YunoraTokenState {
   token: string;
+  email: string;
   expiresAt: number;
 }
 
-const YUNORA_TOKEN_KEY = "@edu:yunora_token";
+const LEGACY_TOKEN_KEY = "@edu:yunora_token";
+const STUDENT_JWT_KEY = "@edu:student_jwt";
 
-// Active token with valid expiry (refreshed automatically when needed)
-const DEFAULT_TOKEN =
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOjEsImVtYWlsIjoiYWRtaW5Aa3BhcmsuY29tIiwicm9sZSI6ImFkbWluIiwiaWF0IjoxNzkyMzg4NjUyLCJleHAiOjE3OTI5OTM0NTJ9.5TQ9E9i8qLu1YboTEJJcV4IvBn4_0NBm6qZ91BKVZrM";
+// Clear legacy hardcoded admin token cached in older client builds
+if (typeof window !== "undefined" && window.localStorage) {
+  try { window.localStorage.removeItem(LEGACY_TOKEN_KEY); } catch {}
+}
 
 /** Decode JWT expiry safely across platforms — returns ms timestamp */
 function _jwtExpiresAt(jwt: string): number {
@@ -36,16 +73,17 @@ function _jwtExpiresAt(jwt: string): number {
       if (payload.exp) return Number(payload.exp) * 1000;
     }
   } catch {}
-  return Date.now() + 6 * 24 * 60 * 60 * 1000; // fallback: 6 days
+  return Date.now() + 6 * 24 * 60 * 60 * 1000;
 }
 
-function _readLocalSavedToken(): YunoraTokenState | null {
+function _readSavedStudentToken(expectedEmail?: string | null): YunoraTokenState | null {
   if (typeof window !== "undefined" && window.localStorage) {
     try {
-      const raw = window.localStorage.getItem(YUNORA_TOKEN_KEY);
+      const raw = window.localStorage.getItem(STUDENT_JWT_KEY);
       if (raw) {
         const item = JSON.parse(raw);
-        if (item?.token && item.expiresAt > Date.now() + 60_000) {
+        const expMatch = !expectedEmail || String(item?.email || "").toLowerCase() === String(expectedEmail).trim().toLowerCase();
+        if (item?.token && expMatch && item.expiresAt > Date.now() + 60_000) {
           return item;
         }
       }
@@ -54,63 +92,165 @@ function _readLocalSavedToken(): YunoraTokenState | null {
   return null;
 }
 
-let _yunoraToken: YunoraTokenState | null =
-  _readLocalSavedToken() ?? {
-    token: DEFAULT_TOKEN,
-    expiresAt: _jwtExpiresAt(DEFAULT_TOKEN),
-  };
+let _yunoraToken: YunoraTokenState | null = _readSavedStudentToken();
 let _tokenPromise: Promise<string> | null = null;
+let _activeStudentEmail: string | null =
+  typeof window !== "undefined" && window.localStorage
+    ? window.localStorage.getItem("@edu:studentEmail")
+    : null;
+let _activeStudentName: string | null =
+  typeof window !== "undefined" && window.localStorage
+    ? window.localStorage.getItem("@edu:studentName")
+    : null;
 
-async function _signInFresh(): Promise<YunoraTokenState> {
+export function setStudentSessionIdentity(email: string | null, name?: string | null) {
+  const norm = email ? email.trim().toLowerCase() : null;
+  if (_activeStudentEmail && _activeStudentEmail !== norm) {
+    _yunoraToken = null;
+    if (typeof window !== "undefined" && window.localStorage) {
+      try { window.localStorage.removeItem(STUDENT_JWT_KEY); } catch {}
+    }
+    AsyncStorage.removeItem(STUDENT_JWT_KEY).catch(() => {});
+  }
+  _activeStudentEmail = norm;
+  if (name !== undefined) _activeStudentName = name;
+}
+
+export function clearAuthSession() {
+  _activeStudentEmail = null;
+  _activeStudentName = null;
+  _yunoraToken = null;
+  _tokenPromise = null;
+  if (typeof window !== "undefined" && window.localStorage) {
+    try {
+      window.localStorage.removeItem(STUDENT_JWT_KEY);
+      window.localStorage.removeItem(LEGACY_TOKEN_KEY);
+    } catch {}
+  }
+  AsyncStorage.multiRemove([STUDENT_JWT_KEY, LEGACY_TOKEN_KEY]).catch(() => {});
+}
+
+export async function registerManualStudent(payload: {
+  name: string;
+  email: string;
+  password: string;
+  phone?: string | null;
+  boardId?: string | number | null;
+  boardName?: string | null;
+  standardId?: string | number | null;
+  standardName?: string | null;
+  preferredLanguage?: string;
+}): Promise<{ token: string; user: UserProfile & { id: number }; isNewUser: boolean }> {
+  const cleanEmail = payload.email.trim().toLowerCase();
+  const r = await fetch(`${YUNORA_BASE}/student/auth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...payload, email: cleanEmail }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    throw new Error(data?.error || `Registration failed (${r.status})`);
+  }
+  const token: string = data.token;
+  if (token) {
+    setStudentSessionIdentity(cleanEmail, payload.name);
+    const state: YunoraTokenState = {
+      token,
+      email: cleanEmail,
+      expiresAt: _jwtExpiresAt(token),
+    };
+    _yunoraToken = state;
+    if (typeof window !== "undefined" && window.localStorage) {
+      try { window.localStorage.setItem(STUDENT_JWT_KEY, JSON.stringify(state)); } catch {}
+    }
+    AsyncStorage.setItem(STUDENT_JWT_KEY, JSON.stringify(state)).catch(() => {});
+  }
+  return data;
+}
+
+export async function getPublicCurriculumBootstrap(): Promise<{ boards: Board[]; standards: Standard[] }> {
+  const r = await fetch(`${YUNORA_BASE}/student/bootstrap`, {
+    headers: { "Content-Type": "application/json" },
+  });
+  if (!r.ok) return { boards: [], standards: [] };
+  const data = await r.json().catch(() => ({}));
+  return {
+    boards: Array.isArray(data?.boards) ? data.boards : [],
+    standards: Array.isArray(data?.standards) ? data.standards : [],
+  };
+}
+
+export async function exchangeStudentToken(email: string, name?: string | null): Promise<string> {
+  const cleanEmail = email.trim().toLowerCase();
+  setStudentSessionIdentity(cleanEmail, name);
+
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
+  const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const r = await fetch(`${YUNORA_BASE}/auth/login`, {
+    const r = await fetch(`${YUNORA_BASE}/student/auth/google`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: YUNORA_EMAIL, password: YUNORA_PASSWORD }),
+      body: JSON.stringify({ email: cleanEmail, name: name || _activeStudentName || "Student" }),
       signal: controller.signal,
     });
     clearTimeout(timer);
     if (!r.ok) {
       const msg = await r.text().catch(() => "");
-      throw new Error(`Yunora auth failed (${r.status}): ${msg}`);
+      throw new Error(`Student auth failed (${r.status}): ${msg}`);
     }
     const d = await r.json();
     const token: string = d.token;
-    const state: YunoraTokenState = { token, expiresAt: _jwtExpiresAt(token) };
+    if (!token) throw new Error("Student auth did not return a session token");
+    const state: YunoraTokenState = {
+      token,
+      email: cleanEmail,
+      expiresAt: _jwtExpiresAt(token),
+    };
+    _yunoraToken = state;
     if (typeof window !== "undefined" && window.localStorage) {
-      try { window.localStorage.setItem(YUNORA_TOKEN_KEY, JSON.stringify(state)); } catch {}
+      try { window.localStorage.setItem(STUDENT_JWT_KEY, JSON.stringify(state)); } catch {}
     }
-    AsyncStorage.setItem(YUNORA_TOKEN_KEY, JSON.stringify(state)).catch(() => {});
-    return state;
+    AsyncStorage.setItem(STUDENT_JWT_KEY, JSON.stringify(state)).catch(() => {});
+    return token;
   } catch (err) {
     clearTimeout(timer);
-    // If sign in timed out or errored but we have an unexpired cached/default token, use it
-    if (_yunoraToken && _yunoraToken.token) {
-      return _yunoraToken;
-    }
     throw err;
   }
 }
 
 async function getYunoraToken(): Promise<string> {
-  // Deduplicate concurrent calls
   if (_tokenPromise) return _tokenPromise;
 
   _tokenPromise = (async () => {
     try {
-      // Return cached token if still valid (with 60s buffer)
-      if (_yunoraToken && _yunoraToken.expiresAt > Date.now() + 60_000) {
+      let targetEmail = _activeStudentEmail;
+      if (!targetEmail) {
+        targetEmail = (await AsyncStorage.getItem("@edu:studentEmail"))?.trim().toLowerCase() ?? null;
+        _activeStudentEmail = targetEmail;
+      }
+      if (!_activeStudentName) {
+        _activeStudentName = (await AsyncStorage.getItem("@edu:studentName")) ?? null;
+      }
+
+      if (!targetEmail) {
+        throw new Error("Student login required");
+      }
+
+      if (
+        _yunoraToken &&
+        _yunoraToken.email === targetEmail &&
+        _yunoraToken.expiresAt > Date.now() + 60_000
+      ) {
         return _yunoraToken.token;
       }
-      const saved = _readLocalSavedToken();
+
+      const saved = _readSavedStudentToken(targetEmail);
       if (saved) {
         _yunoraToken = saved;
         return saved.token;
       }
-      _yunoraToken = await _signInFresh();
-      return _yunoraToken.token;
+
+      return await exchangeStudentToken(targetEmail, _activeStudentName);
     } finally {
       _tokenPromise = null;
     }
@@ -148,9 +288,47 @@ async function yunoraReq<T>(path: string, init?: RequestInit): Promise<T> {
     res = await doFetch(newToken);
   }
 
+  if (res.status === 402) {
+    const rawText = await res.text().catch(() => "");
+    let code = "NO_ACTIVE_PLAN";
+    let message = "Active paid plan required to access questions.";
+    try {
+      const parsed = JSON.parse(rawText);
+      if (parsed?.code) code = String(parsed.code);
+      if (parsed?.error) message = String(parsed.error);
+    } catch {
+      if (rawText) message = rawText;
+    }
+    if (path !== "/chat") {
+      emitPlanRequired({ code, message });
+    }
+    throw new PlanError(402, code, message);
+  }
+
+  if (res.status === 403) {
+    const rawText = await res.text().catch(() => "");
+    let code = "FORBIDDEN";
+    let message = "Access denied.";
+    try {
+      const parsed = JSON.parse(rawText);
+      if (parsed?.code) code = String(parsed.code);
+      if (parsed?.error) message = String(parsed.error);
+    } catch {
+      if (rawText) message = rawText;
+    }
+    if (code.startsWith("AI_")) {
+      throw new PlanError(403, code, message);
+    }
+    throw new Error(`Yunora API 403: ${message}`);
+  }
+
   if (!res.ok) {
     const msg = await res.text().catch(() => "");
     throw new Error(`Yunora API ${res.status}: ${msg}`);
+  }
+
+  if (res.headers?.get?.("X-Quota-Used") || path.startsWith("/questions") || path.startsWith("/student/questions") || path === "/chat") {
+    emitQuotaUpdated();
   }
 
   return res.json() as Promise<T>;
@@ -166,6 +344,52 @@ async function yunoraList<T>(
   // result can also be a plain array (question-types endpoint)
   if (Array.isArray(result)) return result as unknown as T[];
   return result.data ?? [];
+}
+
+export interface StudentAiStatus {
+  allowed: boolean;
+  code:
+    | "OK"
+    | "AI_DISABLED"
+    | "AI_PREMIUM_REQUIRED"
+    | "AI_DAILY_LIMIT_REACHED"
+    | "AI_VISION_DISABLED"
+    | "AI_QUIZ_GEN_DISABLED";
+  reason: string | null;
+  aiEnabled: boolean;
+  accessMode: "free_for_all" | "paid_only" | "selected_plans";
+  requiresPremium: boolean;
+  allowVision: boolean;
+  allowQuizGeneration: boolean;
+  maxTokens: number;
+  dailyLimit: number | null;
+  dailyUsed: number;
+  dailyRemaining: number | null;
+  totalUsed: number;
+  isPaidPlan: boolean;
+  planName: string | null;
+  dateKey: string;
+}
+
+export async function getStudentAiStatus(): Promise<StudentAiStatus> {
+  return yunoraReq<StudentAiStatus>("/student/ai-status");
+}
+
+export async function postTutorChat(payload: {
+  message: string;
+  systemPrompt: string;
+  history?: Array<{ role: string; content: string }>;
+  imageUrl?: string;
+}): Promise<string> {
+  const data = await yunoraReq<{ reply?: string; response?: string }>("/chat", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  const text = String(data?.reply || data?.response || "").trim();
+  if (!text) {
+    throw new Error("AI Tutor returned an empty response.");
+  }
+  return text;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -316,33 +540,140 @@ function normalizeDiagram(
   return null;
 }
 
+function coerceQuestionText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    const candidate =
+      obj.text ??
+      obj.label ??
+      obj.value ??
+      obj.content ??
+      obj.name ??
+      obj.question ??
+      obj.answer ??
+      obj.explanation ??
+      obj.solution ??
+      obj.id;
+    if (candidate !== undefined && candidate !== null && typeof candidate !== "object") {
+      return String(candidate);
+    }
+  }
+  return "";
+}
+
+function isPlaceholderOptionLabel(opt: string): boolean {
+  return /^[\(\[]?[A-Ea-e][\)\].:\-]?$/.test(opt.trim());
+}
+
+function extractInlineMcqOptions(questionText: string): {
+  stem: string;
+  extractedOptions: string[];
+} | null {
+  if (!questionText) return null;
+  // Find inline or newline-separated sequential options: (a) ... (b) ... (c) ... (d) ... [optional (e) ...]
+  const matchA = questionText.match(/(?:^|[\s\n.?:;\-])\(([aA])\)\s+([\s\S]+)$/);
+  if (!matchA || matchA.index === undefined) return null;
+
+  const fullMatch = matchA[0];
+  const leadingSepLen = fullMatch.indexOf("(");
+  const aStartIdx = matchA.index + leadingSepLen;
+  const stem = questionText.slice(0, aStartIdx).trim();
+  const tail = questionText.slice(aStartIdx);
+
+  const markerRegex = /(?:^|\s)\(([A-Ea-e])\)\s*/g;
+  const markers: Array<{ letter: string; idx: number; endIdx: number }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = markerRegex.exec(tail)) !== null) {
+    const letter = m[1]!.toUpperCase();
+    const expectedNext = String.fromCharCode(65 + markers.length);
+    if (letter === expectedNext) {
+      markers.push({
+        letter,
+        idx: m.index,
+        endIdx: m.index + m[0].length,
+      });
+    }
+  }
+
+  if (markers.length < 3 || !stem) return null;
+  const extractedOptions: string[] = [];
+  for (let i = 0; i < markers.length; i++) {
+    const start = markers[i]!.endIdx;
+    const end = i + 1 < markers.length ? markers[i + 1]!.idx : tail.length;
+    const optText = tail.slice(start, end).trim();
+    if (!optText) return null;
+    extractedOptions.push(optText);
+  }
+  return { stem, extractedOptions };
+}
+
 /** Convert a raw Yunora API question to the internal Question interface */
 export function normalizeYunoraQuestion(raw: any): Question {
-  // options come as "A) text\nB) text\n..." — parse to plain array
+  // options come as "A) text\nB) text\n..." or string[] or [{ id, text }] — normalize to plain string[]
   const rawOpts: string = typeof raw.options === "string" ? raw.options : "";
   const parsedOptions = rawOpts
     .split("\n")
     .map((line) => line.replace(/^[A-Ea-e]\)\s*/, "").trim())
     .filter((line) => line.length > 0);
 
-  const baseOptions: string[] | undefined =
+  const rawOptionArray = Array.isArray(raw.options) ? raw.options : [];
+  const arrayOptions = rawOptionArray
+    .map((opt: unknown) => coerceQuestionText(opt).trim())
+    .filter((opt: string) => opt.length > 0);
+
+  let questionText = coerceQuestionText(raw.question);
+  let baseOptions: string[] | undefined =
     parsedOptions.length > 0
       ? parsedOptions
-      : Array.isArray(raw.options)
-        ? raw.options
+      : arrayOptions.length > 0
+        ? arrayOptions
         : undefined;
 
+  const onlyPlaceholders =
+    !baseOptions ||
+    baseOptions.length === 0 ||
+    baseOptions.every(isPlaceholderOptionLabel);
+
+  const inlineParsed = extractInlineMcqOptions(questionText);
+  if (inlineParsed) {
+    if (onlyPlaceholders) {
+      questionText = inlineParsed.stem;
+      baseOptions = inlineParsed.extractedOptions;
+    } else if (baseOptions && baseOptions.length === inlineParsed.extractedOptions.length) {
+      // Strip redundant inline (a)..(d) from prompt if options already carry the same texts
+      const normSetA = new Set(baseOptions.map((o) => o.replace(/^(?:\(?[A-Ea-e]\)?[.:\-]?\s*)/, "").trim().toLowerCase()));
+      const normSetB = new Set(inlineParsed.extractedOptions.map((o) => o.trim().toLowerCase()));
+      if (normSetA.size === normSetB.size && Array.from(normSetB).every((t) => normSetA.has(t))) {
+        questionText = inlineParsed.stem;
+      }
+    }
+  }
+
   // Determine correct option text so we can re-map after shuffling
-  const rawAnswer: string = raw.correctAnswer ?? raw.answer ?? "";
-  const letterMatch = rawAnswer.trim().match(/^([A-Ea-e])/);
-  const correctIdx = letterMatch
-    ? letterMatch[1].toUpperCase().charCodeAt(0) - "A".charCodeAt(0)
-    : 0;
+  const rawAnswer: string = coerceQuestionText(raw.correctAnswer ?? raw.answer ?? "");
+  const trimmedAns = rawAnswer.trim();
+  let correctIdx = -1;
+  if (rawOptionArray.length > 0 && trimmedAns) {
+    correctIdx = rawOptionArray.findIndex(
+      (opt: any) =>
+        opt &&
+        typeof opt === "object" &&
+        String(opt.id ?? "").trim().toLowerCase() === trimmedAns.toLowerCase(),
+    );
+  }
+  if (correctIdx < 0) {
+    const letterMatch = trimmedAns.match(/^([A-Ea-e])/);
+    correctIdx = letterMatch
+      ? letterMatch[1].toUpperCase().charCodeAt(0) - "A".charCodeAt(0)
+      : 0;
+  }
 
   // Shuffle options so the correct answer is not always position A
   let finalOptions = baseOptions;
   let finalAnswer = rawAnswer;
-  if (baseOptions && baseOptions.length > 1) {
+  if (trimmedAns && baseOptions && baseOptions.length > 1) {
     const correctText = baseOptions[correctIdx] ?? baseOptions[0];
     // Fisher-Yates shuffle
     const shuffled = [...baseOptions];
@@ -373,11 +704,11 @@ export function normalizeYunoraQuestion(raw: any): Question {
 
   return {
     id: raw.id,
-    question: raw.question ?? "",
+    question: questionText,
     options: finalOptions,
     answer: finalAnswer,
-    solution: raw.explanation ?? raw.solution ?? "",
-    explanation: raw.explanation,
+    solution: coerceQuestionText(raw.explanation ?? raw.solution ?? ""),
+    explanation: coerceQuestionText(raw.explanation),
     type: raw.questionType ?? raw.type,
     textDiagram,
     diagram: normalizeDiagram(raw),
@@ -389,7 +720,13 @@ export function normalizeYunoraQuestion(raw: any): Question {
     subjectId: raw.subjectId,
     boardId: raw.boardId,
     standardId: raw.standardId,
-  };
+    ...(raw.questionCode ? { questionCode: String(raw.questionCode) } : {}),
+    ...(raw.qualityRank !== undefined ? { qualityRank: Number(raw.qualityRank) } : {}),
+    ...(raw.qualityScore !== undefined ? { qualityScore: Number(raw.qualityScore) } : {}),
+    ...(raw.marks !== undefined ? { marks: Number(raw.marks) } : {}),
+    ...(raw.chapterName ? { chapterName: raw.chapterName } : {}),
+    ...(raw.subjectName ? { subjectName: raw.subjectName } : {}),
+  } as Question & Record<string, any>;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -511,12 +848,15 @@ async function localReq<T>(path: string, init?: RequestInit): Promise<T> {
 export interface UserProfile {
   email: string;
   name?: string | null;
+  phone?: string | null;
+  preferredLanguage?: string | null;
   boardId?: string | null;
   boardName?: string | null;
   standardId?: string | null;
   standardName?: string | null;
   activePlanId?: string | null;
   activePlanName?: string | null;
+  clearBoardStandard?: boolean;
 }
 
 export const localApi = {
@@ -691,9 +1031,9 @@ export const eduApi = {
     chapter: string;
     topic: string;
   }) =>
-    req<Record<string, unknown>>("/curriculum/topic-details", {
+    yunoraReq<Record<string, unknown>>("/curriculum/topic-details", {
       method: "POST",
-      body: JSON.stringify({ ...params, freshQuestions: true }),
+      body: JSON.stringify(params),
     }),
 
   chat: async (params: {
@@ -711,17 +1051,27 @@ export const eduApi = {
     chapterName?: string;
     topicName?: string;
     studentName?: string;
+    systemPrompt?: string;
+    imageUrl?: string;
   }) => {
-    const response = await sendGroqChat({
+    const response = await postTutorChat({
       message: params.message,
+      systemPrompt:
+        params.systemPrompt ||
+        [
+          "You are Knowledge Park AI Tutor for GSEB & CBSE students.",
+          params.boardName ? `Board: ${params.boardName}` : "",
+          params.standardName ? `Class: ${params.standardName}` : "",
+          params.subjectName ? `Subject: ${params.subjectName}` : "",
+          params.chapterName ? `Chapter: ${params.chapterName}` : "",
+          params.topicName ? `Topic: ${params.topicName}` : "",
+          params.studentName ? `Student: ${params.studentName}` : "",
+          params.context ? `Context: ${params.context}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
       history: params.history,
-      context: params.context,
-      boardName: params.boardName,
-      standardName: params.standardName,
-      subjectName: params.subjectName,
-      chapterName: params.chapterName,
-      topicName: params.topicName,
-      studentName: params.studentName,
+      imageUrl: params.imageUrl,
     });
     return { response };
   },
@@ -735,7 +1085,7 @@ export const eduApi = {
     options: { mode: "mcq"; count: number; seed?: number; difficulty?: string };
     freshQuestions?: boolean;
   }) =>
-    req<Record<string, unknown>>("/generate-questions", {
+    yunoraReq<Record<string, unknown>>("/generate-questions", {
       method: "POST",
       body: JSON.stringify({ ...params, freshQuestions: true }),
     }),
@@ -749,7 +1099,7 @@ export const eduApi = {
     totalQuestions: number;
     timestamp: string;
   }) =>
-    req<void>("/test/submit", {
+    yunoraReq<void>("/test/submit", {
       method: "POST",
       body: JSON.stringify(params),
     }),
@@ -762,7 +1112,7 @@ export const eduApi = {
     topicId?: string;
     questions: Question[];
   }) =>
-    req<void>("/questions/save", {
+    yunoraReq<void>("/questions/save", {
       method: "POST",
       body: JSON.stringify(params),
     }),
@@ -779,27 +1129,138 @@ export const eduApi = {
   },
 
   // ── Fetch pre-saved questions from Yunora question bank ────────────────
-  // Uses chapter= / topic= params (not chapterId=/topicId=)
   getBankQuestions: (filters: {
-    chapterId: string;
+    boardId?: string;
+    standardId?: string;
+    subjectId?: string;
+    chapterId?: string;
     topicId?: string;
     lang?: string;
+    limit?: number;
+    difficulty?: string;
+    random?: boolean;
+    hideTotal?: boolean;
+    includeSeen?: boolean;
   }): Promise<Question[]> => {
-    const params: Record<string, string> = { chapter: filters.chapterId };
-    if (filters.topicId) params.topic = filters.topicId;
+    const params: Record<string, string> = {};
+    if (filters.boardId) params.boardId = filters.boardId;
+    if (filters.standardId) params.standardId = filters.standardId;
+    if (filters.subjectId) params.subjectId = filters.subjectId;
+    if (filters.chapterId) params.chapterId = filters.chapterId;
+    if (filters.topicId) params.topicId = filters.topicId;
     if (filters.lang && filters.lang !== "en") params.lang = filters.lang;
+    if (filters.limit && filters.limit > 0) params.limit = String(filters.limit);
+    if (filters.difficulty) params.difficulty = filters.difficulty;
+    if (filters.random) params.random = "1";
+    if (filters.hideTotal) params.hideTotal = "1";
+    if (filters.includeSeen) params.includeSeen = "1";
     return yunoraList<any>("/questions", params).then((items) => {
-      // Deduplicate by question text before normalizing — the API can return
-      // the same record multiple times (e.g. when the same question belongs
-      // to multiple topics and the filter is loose)
-      const seen = new Set<string>();
+      // Deduplicate only when both question text AND option contents match (or same record id)
+      const seenIds = new Set<string>();
+      const seenKeys = new Set<string>();
       const unique = items.filter((raw: any) => {
-        const key = String(raw?.question ?? "").trim().slice(0, 120);
-        if (!key || seen.has(key)) return false;
-        seen.add(key);
+        if (raw?.id !== undefined && raw?.id !== null) {
+          const idKey = String(raw.id);
+          if (seenIds.has(idKey)) return false;
+          seenIds.add(idKey);
+        }
+        const qText = coerceQuestionText(raw?.question).trim().toLowerCase();
+        if (!qText) return false;
+        const optsSig = Array.isArray(raw?.options)
+          ? raw.options.map((o: unknown) => coerceQuestionText(o).trim().toLowerCase()).sort().join("|")
+          : String(raw?.options ?? "").trim().toLowerCase();
+        const key = `${qText}::${optsSig}`;
+        if (seenKeys.has(key)) return false;
+        seenKeys.add(key);
         return true;
       });
       return unique.map(normalizeYunoraQuestion);
+    });
+  },
+
+  getQualityCards: async (filters: {
+    boardId?: string;
+    standardId?: string;
+    subjectId?: string;
+    chapterId?: string;
+    topicId?: string;
+    lang?: string;
+    difficulty?: string;
+    search?: string;
+    perCard?: number;
+    cardCount?: number;
+    includeSeen?: boolean;
+  }): Promise<{
+    cards: Array<{
+      cardIndex: number;
+      label: string;
+      tier: string;
+      minScore: number;
+      maxScore: number;
+      avgScore: number;
+      questions: Array<Question & { qualityRank?: number; questionCode?: string; chapterName?: string; subjectName?: string }>;
+    }>;
+    perCard: number;
+    cardCount: number;
+    totalAvailable: number;
+    totalShown: number;
+    allSeen: boolean;
+  }> => {
+    const params: Record<string, string> = {};
+    if (filters.boardId) params.boardId = filters.boardId;
+    if (filters.standardId) params.standardId = filters.standardId;
+    if (filters.subjectId) params.subjectId = filters.subjectId;
+    if (filters.chapterId) params.chapterId = filters.chapterId;
+    if (filters.topicId) params.topicId = filters.topicId;
+    if (filters.lang && filters.lang !== "en") params.lang = filters.lang;
+    if (filters.difficulty) params.difficulty = filters.difficulty;
+    if (filters.search?.trim()) params.search = filters.search.trim();
+    if (filters.perCard) params.perCard = String(filters.perCard);
+    if (filters.cardCount) params.cardCount = String(filters.cardCount);
+    if (filters.includeSeen) params.includeSeen = "1";
+    const qs = new URLSearchParams(params).toString();
+    const res = await yunoraReq<any>(`/questions/quality-cards?${qs}`);
+    return {
+      cards: Array.isArray(res?.cards)
+        ? res.cards.map((c: any) => ({
+            ...c,
+            questions: Array.isArray(c?.questions) ? c.questions.map(normalizeYunoraQuestion) : [],
+          }))
+        : [],
+      perCard: Number(res?.perCard || filters.perCard || 5),
+      cardCount: Number(res?.cardCount || 0),
+      totalAvailable: Number(res?.totalAvailable || 0),
+      totalShown: Number(res?.totalShown || 0),
+      allSeen: Boolean(res?.allSeen),
+    };
+  },
+
+  commitSelectedQuestions: async (payload: {
+    ids: Array<string | number>;
+    lang?: string;
+    subjectId?: string;
+    chapterId?: string;
+    topicId?: string;
+  }): Promise<{ data: Question[]; committedCount: number }> => {
+    const res = await yunoraReq<any>("/questions/commit-selected", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    emitQuotaUpdated();
+    return {
+      data: Array.isArray(res?.data) ? res.data.map(normalizeYunoraQuestion) : [],
+      committedCount: Number(res?.committedCount || 0),
+    };
+  },
+
+  resetSeenTopics: async (payload?: {
+    topicId?: string | number | null;
+    topicIds?: Array<string | number>;
+    chapterIds?: Array<string | number>;
+  }): Promise<{ success: boolean; message?: string }> => {
+    return yunoraReq<{ success: boolean; message?: string }>("/student/seen/reset", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
     });
   },
 };
@@ -842,17 +1303,45 @@ export interface VerifyPaymentPayload {
   activePlanName?: string;
 }
 
+export interface PlanUsageLogEntry {
+  id: number | string;
+  action: string;
+  questionsConsumed: number;
+  questionsUsedAfter: number;
+  questionsRemainingAfter: number | null;
+  subjectId?: string | number | null;
+  chapterId?: string | number | null;
+  topicId?: string | number | null;
+  usedAt: string;
+}
+
 export interface SubscriptionDetails {
   planId: number | string;
   planName: string;
-  questionLimit: number;
+  accessScope?: "all" | "board" | "standard" | "subject" | "chapter";
+  unlockedBoardIds?: string[];
+  unlockedStandardIds?: string[];
+  unlockedSubjectIds?: string[];
+  unlockedChapterIds?: string[];
+  boardId?: string | number | null;
+  standardId?: string | number | null;
+  subjectId?: string | number | null;
+  chapterId?: string | number | null;
+  questionLimit: number | null;
   questionsUsed: number;
-  questionsRemaining: number;
+  questionsRemaining: number | null;
   isActive: boolean;
   isExpired: boolean;
+  isQuotaExhausted?: boolean;
   daysRemaining: number;
-  activatedAt?: string;
-  expireAt?: string;
+  purchasedAt?: string | null;
+  activatedAt?: string | null;
+  expireAt?: string | null;
+  lastUsedAt?: string | null;
+  orderId?: string | null;
+  paymentId?: string | null;
+  amountPaid?: number | null;
+  currency?: string | null;
 }
 
 export interface PaymentOrderDetails {
@@ -869,9 +1358,12 @@ export interface SubscriptionStatusResponse {
   hasActivePlan: boolean;
   isPurchaseDone: boolean;
   isExpired: boolean;
+  isQuotaExhausted?: boolean;
+  reason?: "NO_ACTIVE_PLAN" | "PLAN_EXPIRED" | "QUOTA_EXCEEDED" | null;
   daysRemaining: number;
   subscription: SubscriptionDetails | null;
   lastOrder: PaymentOrderDetails | null;
+  usageLogs?: PlanUsageLogEntry[];
   totalPaidOrders: number;
 }
 
@@ -888,27 +1380,55 @@ export interface PaymentHistoryItem {
 
 export const subscriptionApi = {
   getPlans: () =>
-    yunoraReq<any>("/plans").then((res) =>
-      Array.isArray(res) ? res : res?.data ?? []
-    ),
+    fetch(`${YUNORA_BASE}/plans`, { headers: { "Content-Type": "application/json" } })
+      .then((r) => (r.ok ? r.json() : { data: [] }))
+      .then((res) => (Array.isArray(res) ? res : res?.data ?? [])),
   getStatus: () =>
     yunoraReq<SubscriptionStatusResponse>("/payments/status"),
   getHistory: () =>
     yunoraReq<any>("/payments/history").then((res) =>
       Array.isArray(res) ? res : res?.data ?? []
     ),
-  createOrder: (payload: { planId: string | number; promoCode?: string }) =>
-    localReq<{ orderId: string; amount: number; currency: string }>("/payments/create-order", {
+  createOrder: (payload: {
+    planId: string | number;
+    boardId?: string | number | null;
+    standardId?: string | number | null;
+    subjectId?: string | number | null;
+    chapterId?: string | number | null;
+    promoCode?: string;
+  }) =>
+    yunoraReq<{
+      id: string | null;
+      orderId: string;
+      amount: number;
+      amountInPaise?: number;
+      currency: string;
+      keyId?: string;
+      isFreeActivation?: boolean;
+      paid?: boolean;
+    }>("/payments/create-order", {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+  checkOrder: (orderId: string) =>
+    yunoraReq<{
+      paid: boolean;
+      failed?: boolean;
+      failureReason?: string | null;
+      paymentId?: string | null;
+      orderId: string;
+      subscriptionStatus?: SubscriptionStatusResponse;
+    }>("/payments/check-order", {
+      method: "POST",
+      body: JSON.stringify({ orderId }),
     }),
   register: (payload: RegisterPayload) =>
     yunoraReq<RegisterResponse>("/students/register", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  verifyPayment: (token: string, payload: VerifyPaymentPayload) =>
-    localReq<{ success: boolean }>("/payments/verify", {
+  verifyPayment: (_token: string, payload: VerifyPaymentPayload) =>
+    yunoraReq<{ success: boolean; message?: string; subscriptionStatus?: SubscriptionStatusResponse }>("/payments/verify", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

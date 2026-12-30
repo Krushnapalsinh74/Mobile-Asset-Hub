@@ -3,7 +3,7 @@ import { DesktopHeaderNav } from '@/components/DesktopHeaderNav';
 import { useApp } from '@/context/AppContext';
 import type { ChatMessage, ChatSession } from '@/context/AppContext';
 import { useColors } from '@/hooks/useColors';
-import { eduApi, getId } from '@/services/api';
+import { eduApi, getId, PlanError } from '@/services/api';
 import type { Chapter, Subject, Topic } from '@/services/api';
 import { sendGroqChat } from '@/services/groq';
 import { APP_NAME, APP_TAGLINE, KNOWLEDGE_PARK_LOGO_DATA_URL } from '@/constants/branding';
@@ -54,7 +54,6 @@ const STARTER_PROMPTS = [
   'Explain this topic step-by-step with simple examples',
   '📄 Create a custom Question Paper PDF for this topic',
   '🚀 Test me with an interactive practice quiz',
-  '🃏 Open revision flashcards for key formulas',
   'Give me 3 practice problems with full solutions',
   'What are common exam pitfalls to avoid in this topic?',
 ];
@@ -107,7 +106,7 @@ export const COPILOT_FEATURE_ACTIONS = [
     label: 'Notes ➔ MCQs',
     icon: 'flash-outline',
     color: '#EA580C',
-    prompt: 'I want to convert my study notes into practice MCQs and flashcards. Please guide me on what notes to paste.',
+    prompt: 'I want to convert my study notes into practice MCQs. Please guide me on what notes to paste.',
   },
 ];
 
@@ -435,10 +434,16 @@ export default function ChatScreen() {
     mistakeQuestions,
     lastStudied,
     isPremium,
+    aiStatus,
+    refreshAiStatus,
     chatHistory,
     addChatSession,
     deleteChatSession,
   } = useApp();
+
+  useEffect(() => {
+    refreshAiStatus().catch(() => {});
+  }, []);
 
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -949,15 +954,20 @@ Provide clear options for me to choose from, and embed the printable cheat sheet
 
       await addChatSession(sessionToSave);
       await AsyncStorage.setItem(ACTIVE_CHAT_KEY, JSON.stringify(sessionToSave)).catch(() => {});
+      refreshAiStatus().catch(() => {});
     } catch (err: any) {
       console.error('AI Tutor chat error:', err);
+      refreshAiStatus().catch(() => {});
+      const isPlanOrAdminBlock = err instanceof PlanError || (err?.code && String(err.code).startsWith('AI_'));
       const isRateLimit = err?.message?.includes('429') || err?.message?.includes('rate limit');
       const errorMsg: ChatMessage = {
         id: `${Date.now()}_e`,
         role: 'assistant',
-        content: isRateLimit
-          ? '⏳ The AI service is currently processing high student demand. Please wait a few seconds and tap send again.'
-          : 'I encountered a temporary connection issue communicating with the AI Tutor service. Please check your connection and tap send to try again.',
+        content: isPlanOrAdminBlock
+          ? `🔒 ${err.message}`
+          : isRateLimit
+            ? '⏳ The AI service is currently processing high student demand. Please wait a few seconds and tap send again.'
+            : 'I encountered a temporary connection issue communicating with the AI Tutor service. Please check your connection and tap send to try again.',
         timestamp: Date.now(),
       };
       setMessages((prev) => [errorMsg, ...prev]);
@@ -1152,56 +1162,68 @@ Provide clear options for me to choose from, and embed the printable cheat sheet
     }
   };
 
-  /* Chat Messages FlatList */
-  const ChatMessages = (
-    <FlatList
-      ref={flatListRef}
-      inverted
-      data={messages}
-      keyExtractor={(item) => item.id}
-      contentContainerStyle={styles.messageList}
-      showsVerticalScrollIndicator={false}
-      keyboardDismissMode="interactive"
-      keyboardShouldPersistTaps="handled"
-      ListHeaderComponent={
-        isLoading ? (
-          <View style={[styles.typingBubble, { backgroundColor: colors.card }]}>
-            <ActivityIndicator size="small" color="#C85C3E" />
-            <Text style={[styles.typingText, { color: colors.mutedForeground }]}>
-              Solving & formulating response...
-            </Text>
-          </View>
-        ) : null
-      }
-      ListEmptyComponent={
-        !isLoading ? (
-          <View style={styles.emptyWrap}>
-            <View style={[styles.emptyIcon, { backgroundColor: '#FEE2E2' }]}>
-              <Ionicons name="sparkles" size={36} color="#C85C3E" />
-            </View>
-            <Text style={[styles.emptyTitle, { color: colors.text }]}>Knowledge Park AI Tutor</Text>
-            <Text style={[styles.emptyTopic, { color: '#C85C3E' }]}>{contextTitle}</Text>
-            <Text style={[styles.emptyHint, { color: colors.mutedForeground }]}>
-              Powered by Groq live inference. Ask any doubt, request step-by-step math/physics solutions, or explore concepts.
-            </Text>
+  /* Chat Messages FlatList (or dedicated non-inverted Empty State so header never clips) */
+  const ChatMessages =
+    messages.length === 0 && !isLoading ? (
+      <ScrollView
+        style={{ flex: 1, minHeight: 0 }}
+        contentContainerStyle={[styles.emptyWrap, !isDesktop && styles.emptyWrapMobile]}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={[styles.emptyIcon, !isDesktop && styles.emptyIconMobile, { backgroundColor: '#FEE2E2' }]}>
+          <Ionicons name="sparkles" size={isDesktop ? 34 : 24} color="#C85C3E" />
+        </View>
+        <Text style={[styles.emptyTitle, !isDesktop && { fontSize: 16 }, { color: colors.text }]}>
+          Knowledge Park AI Tutor
+        </Text>
+        <Text style={[styles.emptyTopic, !isDesktop && { fontSize: 13 }, { color: '#C85C3E' }]} numberOfLines={1}>
+          {contextTitle}
+        </Text>
+        <Text style={[styles.emptyHint, !isDesktop && { fontSize: 12, lineHeight: 16 }, { color: colors.mutedForeground }]}>
+          {isDesktop
+            ? 'Powered by Knowledge Park AI. Ask any doubt, request step-by-step math/physics solutions, or explore concepts.'
+            : 'Ask any doubt or pick a quick prompt below.'}
+        </Text>
 
-            {/* Quick Starter Prompts */}
-            <View style={styles.starterGrid}>
-              {STARTER_PROMPTS.map((prompt) => (
-                <Pressable
-                  key={prompt}
-                  style={styles.starterPill}
-                  onPress={() => sendMessage(prompt)}
-                >
-                  <Ionicons name="chatbubble-outline" size={13} color="#C85C3E" />
-                  <Text style={styles.starterText}>{prompt}</Text>
-                </Pressable>
-              ))}
+        {/* Quick Starter Prompts */}
+        <View style={[styles.starterGrid, !isDesktop && styles.starterGridMobile]}>
+          {(isDesktop ? STARTER_PROMPTS : STARTER_PROMPTS.slice(0, 4)).map((prompt) => (
+            <Pressable
+              key={prompt}
+              style={[styles.starterPill, !isDesktop && styles.starterPillMobile]}
+              onPress={() => sendMessage(prompt)}
+            >
+              <Ionicons name="chatbubble-outline" size={12} color="#C85C3E" />
+              <Text style={[styles.starterText, !isDesktop && styles.starterTextMobile]} numberOfLines={2}>
+                {prompt}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      </ScrollView>
+    ) : (
+      <FlatList
+        ref={flatListRef}
+        style={{ flex: 1, minHeight: 0 }}
+        inverted
+        data={messages}
+        keyExtractor={(item) => item.id}
+        contentContainerStyle={styles.messageList}
+        showsVerticalScrollIndicator={false}
+        keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
+        ListHeaderComponent={
+          isLoading ? (
+            <View style={[styles.typingBubble, { backgroundColor: colors.card }]}>
+              <ActivityIndicator size="small" color="#C85C3E" />
+              <Text style={[styles.typingText, { color: colors.mutedForeground }]}>
+                Solving & formulating response...
+              </Text>
             </View>
-          </View>
-        ) : null
-      }
-      renderItem={({ item }) => (
+          ) : null
+        }
+        renderItem={({ item }) => (
         <View style={[styles.msgRow, item.role === 'user' ? styles.msgRowUser : styles.msgRowAI]}>
           {item.role === 'assistant' && (
             <View style={[styles.msgAvatar, { backgroundColor: '#C85C3E' }]}>
@@ -1243,12 +1265,87 @@ Provide clear options for me to choose from, and embed the printable cheat sheet
             />
           </View>
         </View>
-      )}
-    />
-  );
+        )}
+      />
+    );
 
-  /* Input Bar */
-  const InputBar = (
+  /* Input Bar or Admin Lock Notice */
+  const aiGateLocked = Boolean(aiStatus && !aiStatus.allowed);
+  const visionDisabled = aiStatus?.allowVision === false;
+  const InputBar = aiGateLocked ? (
+    <View
+      style={{
+        backgroundColor: '#FFFDF9',
+        borderTopWidth: 1,
+        borderTopColor: '#ECE4D9',
+        paddingHorizontal: 16,
+        paddingVertical: 14,
+        paddingBottom: insets.bottom + (Platform.OS === 'web' ? 16 : 12),
+      }}
+    >
+      <View
+        style={{
+          backgroundColor: aiStatus?.code === 'AI_DISABLED' ? '#FEF2F2' : '#FFF7ED',
+          borderWidth: 1,
+          borderColor: aiStatus?.code === 'AI_DISABLED' ? '#FECACA' : '#FDBA74',
+          borderRadius: 16,
+          padding: 14,
+          flexDirection: isDesktop ? 'row' : 'column',
+          alignItems: isDesktop ? 'center' : 'flex-start',
+          justifyContent: 'space-between',
+          gap: 12,
+        }}
+      >
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+          <View
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: 10,
+              backgroundColor: aiStatus?.code === 'AI_DISABLED' ? '#FEE2E2' : '#FFEDD5',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Ionicons
+              name={aiStatus?.code === 'AI_DISABLED' ? 'power-outline' : 'lock-closed-outline'}
+              size={18}
+              color={aiStatus?.code === 'AI_DISABLED' ? '#DC2626' : '#C85C3E'}
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#3D2D27' }}>
+              {aiStatus?.code === 'AI_DISABLED'
+                ? 'AI Tutor Disabled by Admin'
+                : aiStatus?.code === 'AI_DAILY_LIMIT_REACHED'
+                  ? `Daily AI Limit Reached (${aiStatus.dailyUsed}/${aiStatus.dailyLimit})`
+                  : 'Premium AI Tutor Access'}
+            </Text>
+            <Text style={{ fontSize: 12, color: '#6E5A4F', marginTop: 2 }}>
+              {aiStatus?.reason || 'Upgrade your plan or contact admin to unlock AI Tutor access.'}
+            </Text>
+          </View>
+        </View>
+        {aiStatus?.requiresPremium && (
+          <Pressable
+            style={{
+              backgroundColor: '#C85C3E',
+              paddingHorizontal: 16,
+              paddingVertical: 10,
+              borderRadius: 10,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+            }}
+            onPress={() => router.push('/payment' as any)}
+          >
+            <Ionicons name="sparkles" size={14} color="#FFF" />
+            <Text style={{ color: '#FFF', fontSize: 12.5, fontWeight: '700' }}>Upgrade Plan</Text>
+          </Pressable>
+        )}
+      </View>
+    </View>
+  ) : (
     <View
       style={{
         backgroundColor: '#FFFDF9',
@@ -1264,7 +1361,7 @@ Provide clear options for me to choose from, and embed the printable cheat sheet
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.copilotScroll}
         >
-          {COPILOT_FEATURE_ACTIONS.map((feat) => (
+          {COPILOT_FEATURE_ACTIONS.filter((f) => !visionDisabled || f.id !== 'snap').map((feat) => (
             <Pressable
               key={feat.id}
               style={[styles.copilotChip, { borderColor: feat.color + '40' }]}
@@ -1311,18 +1408,25 @@ Provide clear options for me to choose from, and embed the printable cheat sheet
       )}
 
       {/* Input Controls */}
-      <View style={styles.inputInnerRow}>
-        <Pressable
-          style={[styles.attachBtn, attachedImage ? { borderColor: '#C85C3E', backgroundColor: '#FDECE6' } : null]}
-          onPress={handleSnapAndSolve}
-          accessibilityLabel="Take photo or upload diagram"
-        >
-          <Ionicons name="camera-outline" size={20} color={attachedImage ? '#C85C3E' : '#76645B'} />
-        </Pressable>
+      <View style={[styles.inputInnerRow, !isDesktop && { paddingHorizontal: 10, paddingTop: 6, gap: 6 }]}>
+        {!visionDisabled && (
+          <Pressable
+            style={[
+              styles.attachBtn,
+              !isDesktop && { width: 34, height: 34, borderRadius: 17 },
+              attachedImage ? { borderColor: '#C85C3E', backgroundColor: '#FDECE6' } : null,
+            ]}
+            onPress={handleSnapAndSolve}
+            accessibilityLabel="Take photo or upload diagram"
+          >
+            <Ionicons name="camera-outline" size={isDesktop ? 20 : 18} color={attachedImage ? '#C85C3E' : '#76645B'} />
+          </Pressable>
+        )}
 
         <Pressable
           style={[
             styles.voiceBtn,
+            !isDesktop && { width: 34, height: 34, borderRadius: 17 },
             isListening ? styles.voiceBtnActive : null,
           ]}
           onPress={toggleVoiceInput}
@@ -1330,7 +1434,7 @@ Provide clear options for me to choose from, and embed the printable cheat sheet
         >
           <Ionicons
             name={isListening ? "mic" : "mic-outline"}
-            size={20}
+            size={isDesktop ? 20 : 18}
             color={isListening ? "#FFFFFF" : "#76645B"}
           />
         </Pressable>
@@ -1338,6 +1442,7 @@ Provide clear options for me to choose from, and embed the printable cheat sheet
         <TextInput
           style={[
             styles.textInput,
+            !isDesktop && { paddingHorizontal: 12, paddingVertical: 8, fontSize: 13.5, minHeight: 38 },
             {
               backgroundColor: '#FAF5EF',
               color: '#3D2D27',
@@ -1346,8 +1451,8 @@ Provide clear options for me to choose from, and embed the printable cheat sheet
           ]}
           placeholder={
             attachedImage
-              ? 'Add details about this image (optional)...'
-              : `Ask AI Tutor about ${contextTitle}...`
+              ? (isDesktop ? 'Add details about this image (optional)...' : 'Add image details...')
+              : (isDesktop ? `Ask AI Tutor about ${contextTitle}...` : 'Ask your doubt...')
           }
           placeholderTextColor="#A49186"
           value={input}
@@ -1379,6 +1484,7 @@ Provide clear options for me to choose from, and embed the printable cheat sheet
         <Pressable
           style={[
             styles.sendBtn,
+            !isDesktop && { width: 34, height: 34, borderRadius: 17 },
             { backgroundColor: canSend ? '#C85C3E' : '#E8DFD5' },
           ]}
           onPress={() => sendMessage()}
@@ -1493,7 +1599,17 @@ Provide clear options for me to choose from, and embed the printable cheat sheet
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.sidebarTitle}>AI Tutor</Text>
-                <Text style={styles.sidebarSub}>Groq Live Inference</Text>
+                <Text style={styles.sidebarSub}>
+                  {aiStatus
+                    ? !aiStatus.aiEnabled
+                      ? 'Disabled by Admin'
+                      : aiStatus.code === 'AI_PREMIUM_REQUIRED'
+                        ? 'Premium Feature'
+                        : aiStatus.dailyLimit !== null
+                          ? `${aiStatus.dailyRemaining ?? 0}/${aiStatus.dailyLimit} left today`
+                          : 'Unlimited Access'
+                    : 'Live AI Tutor'}
+                </Text>
               </View>
               <View style={styles.aiLivePill}>
                 <View style={styles.aiLiveDot} />
@@ -1736,7 +1852,11 @@ Provide clear options for me to choose from, and embed the printable cheat sheet
 
         <View style={styles.mobileHeaderInfo}>
           <Text style={styles.mobileHeaderTitle}>AI Tutor</Text>
-          <Text style={styles.mobileHeaderSub} numberOfLines={1}>{contextSub}</Text>
+          <Text style={styles.mobileHeaderSub} numberOfLines={1}>
+            {aiStatus && aiStatus.dailyLimit !== null
+              ? `${aiStatus.dailyRemaining ?? 0}/${aiStatus.dailyLimit} left today • ${contextSub}`
+              : contextSub}
+          </Text>
         </View>
 
         <View style={styles.mobileHeaderActions}>
@@ -1916,33 +2036,36 @@ const styles = StyleSheet.create({
   sidebarSelectorValue: { fontSize: 13, fontWeight: '600', color: '#3D2D27', marginTop: 1 },
   sidebarTip: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
   sidebarTipText: { fontSize: 12, color: '#76645B', flex: 1, lineHeight: 16 },
-  desktopChatArea: { flex: 1, backgroundColor: '#F9F6F0', flexDirection: 'column' },
+  desktopChatArea: { flex: 1, minHeight: 0, backgroundColor: '#F9F6F0', flexDirection: 'column' },
   desktopModalSheet: { position: 'absolute', top: '50%', left: '50%', transform: [{ translateX: -200 }, { translateY: -200 }] as any, width: 400, maxHeight: 500, borderRadius: 20, shadowColor: '#000', shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.15, shadowRadius: 24, padding: 0, overflow: 'hidden' },
 
   /* ── MOBILE HEADER ── */
-  container: { flex: 1 },
+  container: {
+    flex: 1,
+    ...(Platform.OS === 'web' ? { height: '100%' as any, overflow: 'hidden' as any } : {}),
+  },
   mobileHeader: {
     backgroundColor: '#FFFDF9',
     borderBottomWidth: 1,
     borderBottomColor: '#ECE4D9',
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingBottom: 12,
-    gap: 10,
+    paddingHorizontal: 12,
+    paddingBottom: 10,
+    gap: 8,
   },
   mobileBackBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
+    width: 34,
+    height: 34,
+    borderRadius: 10,
     backgroundColor: '#F3ECE3',
     alignItems: 'center',
     justifyContent: 'center',
   },
   mobileAvatar: {
-    width: 36,
-    height: 36,
-    borderRadius: 12,
+    width: 32,
+    height: 32,
+    borderRadius: 10,
     backgroundColor: '#C85C3E',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1986,23 +2109,28 @@ const styles = StyleSheet.create({
   aiLiveText: { fontSize: 10.5, color: '#FFFFFF', fontWeight: '800' },
 
   /* ── SELECTOR BAR ── */
-  selectorBar: { backgroundColor: '#FFFDF9', borderBottomWidth: 1, borderBottomColor: '#EDE5DA', paddingVertical: 8 },
-  selectorScroll: { paddingHorizontal: 16, alignItems: 'center', gap: 6 },
-  selectorPill: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 11, paddingVertical: 6, borderRadius: 10, borderWidth: 1, borderColor: '#E8DFD5', backgroundColor: '#FAF6F1' },
+  selectorBar: { backgroundColor: '#FFFDF9', borderBottomWidth: 1, borderBottomColor: '#EDE5DA', paddingVertical: 6 },
+  selectorScroll: { paddingHorizontal: 12, alignItems: 'center', gap: 5 },
+  selectorPill: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 9, borderWidth: 1, borderColor: '#E8DFD5', backgroundColor: '#FAF6F1' },
   selectorPillActive: { borderColor: '#C85C3E', backgroundColor: '#FDECE6' },
-  selectorText: { fontSize: 12, fontWeight: '600', color: '#5E4B42', maxWidth: 110 },
+  selectorText: { fontSize: 11.5, fontWeight: '600', color: '#5E4B42', maxWidth: 100 },
 
   /* ── CHAT LIST ── */
-  kav: { flex: 1 },
-  messageList: { padding: 16, gap: 8, flexGrow: 1 },
-  emptyWrap: { alignItems: 'center', paddingTop: 28, paddingHorizontal: 20, gap: 8 },
-  emptyIcon: { width: 68, height: 68, borderRadius: 22, alignItems: 'center', justifyContent: 'center', marginBottom: 6 },
+  kav: { flex: 1, minHeight: 0 },
+  messageList: { padding: 14, gap: 8, flexGrow: 1 },
+  emptyWrap: { alignItems: 'center', paddingTop: 28, paddingHorizontal: 20, paddingBottom: 24, gap: 8 },
+  emptyWrapMobile: { paddingTop: 14, paddingHorizontal: 14, paddingBottom: 12, gap: 5 },
+  emptyIcon: { width: 64, height: 64, borderRadius: 20, alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
+  emptyIconMobile: { width: 46, height: 46, borderRadius: 15, marginBottom: 2 },
   emptyTitle: { fontSize: 18, fontWeight: '800', textAlign: 'center' },
   emptyTopic: { fontSize: 15, fontWeight: '700', textAlign: 'center' },
   emptyHint: { fontSize: 12.5, textAlign: 'center', lineHeight: 18, maxWidth: 360, marginTop: 2 },
-  starterGrid: { width: '100%', gap: 8, marginTop: 18 },
+  starterGrid: { width: '100%', gap: 8, marginTop: 16, maxWidth: 640 },
+  starterGridMobile: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
   starterPill: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#FFFDF9', borderWidth: 1, borderColor: '#E8DFD5', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12 },
+  starterPillMobile: { width: '48%', flexGrow: 1, paddingHorizontal: 10, paddingVertical: 10, borderRadius: 12, alignItems: 'flex-start' },
   starterText: { fontSize: 12.5, color: '#3D2D27', fontWeight: '600', flex: 1 },
+  starterTextMobile: { fontSize: 11.5, lineHeight: 15 },
 
   typingBubble: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12, borderRadius: 14, alignSelf: 'flex-start', marginBottom: 6 },
   typingText: { fontSize: 13, fontWeight: '600' },
@@ -2156,9 +2284,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
   },
   mobileExportBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 34,
+    height: 34,
+    borderRadius: 10,
     backgroundColor: '#FAF5EF',
     borderWidth: 1,
     borderColor: '#E8DDD0',

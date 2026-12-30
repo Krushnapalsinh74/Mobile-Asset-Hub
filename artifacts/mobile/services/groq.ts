@@ -1,7 +1,8 @@
 /**
- * Groq AI Tutor Service for Knowledge Park
- * Powered by high-speed Groq Cloud Inference
+ * AI Tutor Service for Knowledge Park
+ * Routed securely through the authenticated backend AI gateway (/api/chat)
  */
+import { postTutorChat } from './api';
 
 export interface ChatMessageItem {
   id: string;
@@ -38,14 +39,7 @@ export interface GroqChatOptions {
   subscriptionPlan?: string;
 }
 
-const GROQ_API_KEY = process.env.EXPO_PUBLIC_GROQ_API_KEY || '';
-
-const GROQ_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
-
-// Verified working models for this Groq account
-const PRIMARY_MODEL = 'openai/gpt-oss-120b';
-const FALLBACK_MODEL = 'openai/gpt-oss-20b';
-const VISION_MODEL = 'qwen/qwen3.8-27b';
+// Backend handles active AI provider routing & fallback securely without exposing client keys
 
 function buildSystemPrompt(options: GroqChatOptions): string {
   const details: string[] = [];
@@ -143,9 +137,6 @@ Core Instructions:
      c) Always embed the cheat sheet action card on its own line:
         :::action:cheatsheet?subject=Physics&chapter=Vector&title=Vector+Formula+Cheat+Sheet:::
      This gives the student an interactive hub right in the chat with a 1-tap "Print / Save as PDF" option.
-   - Topic Revision Flashcards:
-     When a student asks for flashcards or quick memory drill:
-        :::action:flashcard?subject=Physics&chapter=Vector:::
    - Student Report Card & Analytics:
      When asked about past performance, test history, or scores:
         :::action:report:::
@@ -185,22 +176,17 @@ Core Instructions:
      When asked for a study plan or exam countdown, calculate the remaining days, identify top priority chapters from their test history and mistakes, and build a structured morning/afternoon/evening daily timetable.
    - Mode 8: Previous Years Questions (PYQ) & High-Weightage Trends:
      Provide a breakdown of the most frequently asked 5-mark derivations, 3-mark conceptual questions, and numerical favorites in Gujarat Board (GSEB) and CBSE papers from the last 10 years for the focused topic.
-   - Mode 9: Notes ➔ Instant MCQs & Flashcards:
-     When a student pastes study notes, extract 5 high-quality board-style MCQs with 4 options (A, B, C, D), answer key, and explanation, plus 3 flashcard definitions.`;
+   - Mode 9: Notes ➔ Instant MCQs:
+     When a student pastes study notes, extract 5 high-quality board-style MCQs with 4 options (A, B, C, D), answer key, and explanation.`;
 }
 
 /**
- * Send a message to Groq Cloud API with multi-turn conversation support and fallback
+ * Send a message to the Knowledge Park AI Tutor via authenticated backend /api/chat
  */
 export async function sendGroqChat(options: GroqChatOptions): Promise<string> {
   const systemPrompt = buildSystemPrompt(options);
+  const sanitizedHistory: { role: 'user' | 'assistant'; content: string }[] = [];
 
-  // Build messages array
-  const formattedMessages: { role: 'system' | 'user' | 'assistant'; content: string }[] = [
-    { role: 'system', content: systemPrompt },
-  ];
-
-  // Include up to 6 recent conversation turns, filtering out error messages and sanitizing length
   if (options.history && options.history.length > 0) {
     const recent = options.history
       .filter(
@@ -214,17 +200,15 @@ export async function sendGroqChat(options: GroqChatOptions): Promise<string> {
       .slice(-6);
 
     for (const msg of recent) {
-      // Strip any huge base64 image strings or blob URLs that might have leaked into history text
       let sanitized = msg.content
         .replace(/data:image\/[a-zA-Z]+;base64,[A-Za-z0-9+/=]+/g, '[Attached Image / Diagram]')
         .replace(/blob:https?:\/\/[^\s\]]+/g, '[Attached Image / Diagram]');
 
-      // Truncate overly long past assistant turns to 1,200 chars to stay safely under TPM limits
       if (sanitized.length > 1200) {
         sanitized = sanitized.slice(0, 1200) + '...';
       }
 
-      formattedMessages.push({
+      sanitizedHistory.push({
         role: msg.role as 'user' | 'assistant',
         content: sanitized,
       });
@@ -233,68 +217,10 @@ export async function sendGroqChat(options: GroqChatOptions): Promise<string> {
 
   const hasImage = !!(options.imageUrl && options.imageUrl.startsWith('data:image/'));
 
-  // Add the current user query (multimodal if imageUrl is provided)
-  if (hasImage) {
-    formattedMessages.push({
-      role: 'user',
-      content: [
-        { type: 'text', text: options.message },
-        { type: 'image_url', image_url: { url: options.imageUrl! } },
-      ] as any,
-    });
-  } else {
-    formattedMessages.push({ role: 'user', content: options.message });
-  }
-
-  // Attempt with vision model if image attached, otherwise primary text models across independent model pools
-  const models = hasImage
-    ? [VISION_MODEL, PRIMARY_MODEL]
-    : [PRIMARY_MODEL, VISION_MODEL, FALLBACK_MODEL];
-  let lastError: any = null;
-
-  for (const model of models) {
-    try {
-      const isVision = model === VISION_MODEL;
-      const payloadMessages = formattedMessages.map((m) => {
-        if (Array.isArray(m.content)) {
-          if (isVision) return m;
-          const textPart = m.content.find((c: any) => c.type === 'text');
-          return { ...m, content: textPart?.text || options.message };
-        }
-        return m;
-      });
-
-      const response = await fetch(GROQ_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${GROQ_API_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model,
-          messages: payloadMessages,
-          temperature: 0.6,
-          max_tokens: 2500,
-        }),
-      });
-
-      if (!response.ok) {
-        const errorBody = await response.text().catch(() => '');
-        console.warn(`Groq model ${model} returned status ${response.status}: ${errorBody}`);
-        throw new Error(`Groq HTTP ${response.status}: ${errorBody}`);
-      }
-
-      const data = await response.json();
-      const content = data?.choices?.[0]?.message?.content;
-      if (content && typeof content === 'string' && content.trim().length > 0) {
-        return content.trim();
-      }
-      throw new Error('Groq response choices were empty');
-    } catch (err) {
-      lastError = err;
-      console.warn(`Failed with Groq model ${model}, trying next...`, err);
-    }
-  }
-
-  throw lastError || new Error('All Groq models failed to respond.');
+  return postTutorChat({
+    message: options.message,
+    systemPrompt,
+    history: sanitizedHistory,
+    imageUrl: hasImage ? options.imageUrl : undefined,
+  });
 }

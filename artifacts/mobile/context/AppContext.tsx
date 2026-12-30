@@ -1,5 +1,17 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { localApi, otpApi, subscriptionApi, type SubscriptionPlan } from '@/services/api';
+import {
+  clearAuthSession,
+  exchangeStudentToken,
+  getStudentAiStatus,
+  localApi,
+  onQuotaUpdated,
+  otpApi,
+  setStudentSessionIdentity,
+  StudentAiStatus,
+  subscriptionApi,
+  SubscriptionStatusResponse,
+  type SubscriptionPlan,
+} from '@/services/api';
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 
@@ -97,6 +109,19 @@ interface AppContextValue extends AppState {
   setStudent: (name: string, email: string) => Promise<void>;
   setBoard: (id: string, name: string) => Promise<void>;
   setStandard: (id: string, name: string) => Promise<void>;
+  applyLoginSession: (
+    name: string,
+    email: string,
+    profile?: {
+      boardId?: string | null;
+      boardName?: string | null;
+      standardId?: string | null;
+      standardName?: string | null;
+      activePlanId?: string | null;
+    } | null
+  ) => Promise<boolean>;
+  setBoardAndStandard: (bId: string, bName: string, sId: string, sName: string) => Promise<void>;
+  clearBoardAndStandard: () => Promise<void>;
   setLastStudied: (data: LastStudied) => Promise<void>;
   setSubjectTotal: (subjectId: string, total: number) => Promise<void>;
   incrementExplored: (subjectId: string) => Promise<void>;
@@ -111,8 +136,11 @@ interface AppContextValue extends AppState {
   clearAll: () => Promise<void>;
   isPremium: boolean;
   activePlanId: string | null;
-  subscriptionStatus: import('@/services/api').SubscriptionStatusResponse | null;
-  refreshSubscription: () => Promise<void>;
+  subscriptionStatus: SubscriptionStatusResponse | null;
+  subscriptionVerified: boolean;
+  refreshSubscription: () => Promise<SubscriptionStatusResponse | null>;
+  aiStatus: StudentAiStatus | null;
+  refreshAiStatus: () => Promise<StudentAiStatus | null>;
   setActivePlan: (planId: string) => Promise<void>;
   isSubjectUnlocked: (subjectId: string | number) => boolean;
   unlockSubject: (subjectId: string | number) => Promise<void>;
@@ -146,7 +174,7 @@ function getInitialSyncString(key: string, fallback: string | null = null): stri
     try {
       const val = window.localStorage.getItem(key);
       if (val !== null) return val;
-    } catch {}
+    } catch { }
   }
   return fallback;
 }
@@ -156,7 +184,7 @@ function getInitialSync<T>(key: string, fallback: T): T {
     try {
       const val = window.localStorage.getItem(key);
       if (val !== null) return parse(val, fallback);
-    } catch {}
+    } catch { }
   }
   return fallback;
 }
@@ -188,27 +216,70 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   });
 
-  const [subscriptionStatus, setSubscriptionStatus] = useState<import('@/services/api').SubscriptionStatusResponse | null>(null);
+  const [subscriptionStatus, setSubscriptionStatus] = useState<SubscriptionStatusResponse | null>(null);
+  const [subscriptionVerified, setSubscriptionVerified] = useState<boolean>(false);
+  const [aiStatus, setAiStatus] = useState<StudentAiStatus | null>(null);
 
-  const refreshSubscription = async () => {
+  const refreshAiStatus = async (overrideEmail?: string | null): Promise<StudentAiStatus | null> => {
     try {
-      const status = await subscriptionApi.getStatus();
-      if (status) {
-        setSubscriptionStatus(status);
-        if (status.hasActivePlan && status.subscription?.planId) {
-          await AsyncStorage.setItem(KEYS.activePlanId, String(status.subscription.planId));
-          setState(s => ({ ...s, activePlanId: String(status.subscription?.planId) }));
-        }
+      const targetEmail = overrideEmail ?? state.studentEmail ?? (await AsyncStorage.getItem(KEYS.studentEmail));
+      if (!targetEmail) {
+        setAiStatus(null);
+        return null;
       }
+      const res = await getStudentAiStatus();
+      setAiStatus(res ?? null);
+      return res ?? null;
     } catch {
-      // offline / not signed in
+      return null;
+    }
+  };
+
+  const refreshSubscription = async (overrideEmail?: string | null, overrideName?: string | null): Promise<SubscriptionStatusResponse | null> => {
+    try {
+      const targetEmail = overrideEmail ?? state.studentEmail ?? (await AsyncStorage.getItem(KEYS.studentEmail));
+      const targetName = overrideName ?? state.studentName ?? (await AsyncStorage.getItem(KEYS.studentName));
+      if (!targetEmail) {
+        setSubscriptionStatus(null);
+        setAiStatus(null);
+        setSubscriptionVerified(true);
+        return null;
+      }
+      setStudentSessionIdentity(targetEmail, targetName);
+      const [status, aiRes] = await Promise.all([
+        subscriptionApi.getStatus(),
+        getStudentAiStatus().catch(() => null),
+      ]);
+      setSubscriptionStatus(status ?? null);
+      if (aiRes) setAiStatus(aiRes);
+      if (status?.hasActivePlan && status.subscription?.planId) {
+        await AsyncStorage.setItem(KEYS.activePlanId, String(status.subscription.planId));
+        setState(s => ({ ...s, activePlanId: String(status.subscription?.planId) }));
+      } else {
+        await AsyncStorage.removeItem(KEYS.activePlanId);
+        setState(s => ({ ...s, activePlanId: null, unlockedSubjects: [] }));
+      }
+      return status ?? null;
+    } catch {
+      return null;
+    } finally {
+      setSubscriptionVerified(true);
     }
   };
 
   useEffect(() => {
-    AsyncStorage.multiGet(Object.values(KEYS)).then((pairs) => {
+    const unsubQuota = onQuotaUpdated(() => {
+      refreshSubscription().catch(() => { });
+    });
+
+    AsyncStorage.multiGet(Object.values(KEYS)).then(async (pairs) => {
       const map: Record<string, string | null> = {};
       pairs.forEach(([k, v]) => { map[k] = v; });
+      const loadedEmail = map[KEYS.studentEmail] ?? state.studentEmail;
+      const loadedName = map[KEYS.studentName] ?? state.studentName;
+      if (loadedEmail) {
+        setStudentSessionIdentity(loadedEmail, loadedName);
+      }
       setState((prev) => ({
         studentName: map[KEYS.studentName] ?? prev.studentName,
         studentEmail: map[KEYS.studentEmail] ?? prev.studentEmail,
@@ -222,11 +293,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         chatHistory: parse(map[KEYS.chatHistory], prev.chatHistory),
         savedQuestions: parse(map[KEYS.savedQuestions], prev.savedQuestions),
         mistakeQuestions: parse(map[KEYS.mistakeQuestions], prev.mistakeQuestions),
-        activePlanId: map[KEYS.activePlanId] ?? prev.activePlanId,
-        unlockedSubjects: parse(map[KEYS.unlockedSubjects], prev.unlockedSubjects || []),
+        activePlanId: null,
+        unlockedSubjects: [],
         isLoaded: true,
         plans: prev.plans,
       }));
+      await refreshSubscription(loadedEmail, loadedName);
     });
 
     subscriptionApi.getPlans()
@@ -237,24 +309,149 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setState(s => ({ ...s, plans: [] }));
       });
 
-    refreshSubscription();
+    return () => { unsubQuota(); };
   }, []);
 
   const setStudent = async (name: string, email: string) => {
+    setSubscriptionVerified(false);
     await AsyncStorage.multiSet([[KEYS.studentName, name], [KEYS.studentEmail, email]]);
+    await exchangeStudentToken(email, name).catch(() => { });
     setState(s => ({ ...s, studentName: name, studentEmail: email }));
-    // Sync to both backends (fire-and-forget — never block the UI)
-    localApi.saveProfile({ email, name }).catch(() => {});
-    otpApi.saveProfile(email, { name }).catch(() => {});
-    refreshSubscription();
+    localApi.saveProfile({ email, name }).catch(() => { });
+    otpApi.saveProfile(email, { name }).catch(() => { });
+    await refreshSubscription(email, name);
+  };
+
+  const applyLoginSession = async (
+    name: string,
+    email: string,
+    profile?: {
+      boardId?: string | null;
+      boardName?: string | null;
+      standardId?: string | null;
+      standardName?: string | null;
+      activePlanId?: string | null;
+    } | null
+  ): Promise<boolean> => {
+    const hasProfileBoard = Boolean(profile?.boardId && profile?.standardId);
+    const nextBoardId = hasProfileBoard ? String(profile!.boardId) : null;
+    const nextBoardName = hasProfileBoard ? String(profile!.boardName || '') : null;
+    const nextStdId = hasProfileBoard ? String(profile!.standardId) : null;
+    const nextStdName = hasProfileBoard ? String(profile!.standardName || '') : null;
+    const nextPlanId = profile?.activePlanId ? String(profile.activePlanId) : null;
+
+    const toSet: Array<[string, string]> = [
+      [KEYS.studentName, name],
+      [KEYS.studentEmail, email],
+    ];
+    const toRemove: string[] = [];
+
+    if (hasProfileBoard) {
+      toSet.push(
+        [KEYS.boardId, nextBoardId!],
+        [KEYS.boardName, nextBoardName!],
+        [KEYS.standardId, nextStdId!],
+        [KEYS.standardName, nextStdName!]
+      );
+    } else {
+      toRemove.push(KEYS.boardId, KEYS.boardName, KEYS.standardId, KEYS.standardName);
+    }
+    if (nextPlanId) {
+      toSet.push([KEYS.activePlanId, nextPlanId]);
+    } else {
+      toRemove.push(KEYS.activePlanId);
+    }
+
+    setSubscriptionVerified(false);
+    await AsyncStorage.multiSet(toSet);
+    if (toRemove.length > 0) {
+      await AsyncStorage.multiRemove(toRemove);
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+        try {
+          toRemove.forEach((k) => window.localStorage.removeItem(k));
+        } catch { }
+      }
+    }
+
+    await exchangeStudentToken(email, name).catch(() => { });
+
+    setState(s => ({
+      ...s,
+      studentName: name,
+      studentEmail: email,
+      boardId: nextBoardId,
+      boardName: nextBoardName,
+      standardId: nextStdId,
+      standardName: nextStdName,
+      activePlanId: null,
+      unlockedSubjects: [],
+    }));
+
+    localApi.saveProfile({ email, name }).catch(() => { });
+    otpApi.saveProfile(email, { name }).catch(() => { });
+    await refreshSubscription(email, name);
+    return hasProfileBoard;
+  };
+
+  const setBoardAndStandard = async (bId: string, bName: string, sId: string, sName: string) => {
+    await AsyncStorage.multiSet([
+      [KEYS.boardId, String(bId)],
+      [KEYS.boardName, String(bName)],
+      [KEYS.standardId, String(sId)],
+      [KEYS.standardName, String(sName)],
+    ]);
+    const email = state.studentEmail ?? '';
+    setState(s => ({
+      ...s,
+      boardId: String(bId),
+      boardName: String(bName),
+      standardId: String(sId),
+      standardName: String(sName),
+    }));
+    if (email) {
+      await localApi.saveProfile({
+        email,
+        boardId: String(bId),
+        boardName: String(bName),
+        standardId: String(sId),
+        standardName: String(sName),
+      });
+      otpApi.saveProfile(email, {
+        boardId: String(bId),
+        boardName: String(bName),
+        standardId: String(sId),
+        standardName: String(sName),
+      }).catch(() => { });
+    }
+  };
+
+  const clearBoardAndStandard = async () => {
+    const keysToClear = [KEYS.boardId, KEYS.boardName, KEYS.standardId, KEYS.standardName];
+    await AsyncStorage.multiRemove(keysToClear);
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      try {
+        keysToClear.forEach((k) => window.localStorage.removeItem(k));
+      } catch { }
+    }
+    const email = state.studentEmail ?? '';
+    setState(s => ({
+      ...s,
+      boardId: null,
+      boardName: null,
+      standardId: null,
+      standardName: null,
+    }));
+    if (email) {
+      await localApi.saveProfile({ email, clearBoardStandard: true });
+    }
   };
 
   const setBoard = async (id: string, name: string) => {
     await AsyncStorage.multiSet([[KEYS.boardId, String(id)], [KEYS.boardName, String(name)]]);
     setState(s => {
       const email = s.studentEmail ?? '';
-      localApi.saveProfile({ email, boardId: id, boardName: name }).catch(() => {});
-      otpApi.saveProfile(email, { boardId: id, boardName: name }).catch(() => {});
+      localApi.saveProfile({ email, boardId: id, boardName: name }).catch(() => { });
+      otpApi.saveProfile(email, { boardId: id, boardName: name }).catch(() => { });
       return { ...s, boardId: id, boardName: name };
     });
   };
@@ -263,8 +460,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     await AsyncStorage.multiSet([[KEYS.standardId, String(id)], [KEYS.standardName, String(name)]]);
     setState(s => {
       const email = s.studentEmail ?? '';
-      localApi.saveProfile({ email, standardId: id, standardName: name }).catch(() => {});
-      otpApi.saveProfile(email, { standardId: id, standardName: name }).catch(() => {});
+      localApi.saveProfile({ email, standardId: id, standardName: name }).catch(() => { });
+      otpApi.saveProfile(email, { standardId: id, standardName: name }).catch(() => { });
       return { ...s, standardId: id, standardName: name };
     });
   };
@@ -377,50 +574,59 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setState(s => ({ ...s, activePlanId: planId }));
   };
 
-  
+
+  const isPremium = Boolean(
+    subscriptionStatus?.hasActivePlan &&
+    (subscriptionStatus.subscription?.questionsRemaining === null ||
+      subscriptionStatus.subscription?.questionsRemaining === undefined ||
+      subscriptionStatus.subscription.questionsRemaining > 0)
+  );
+
   const isSubjectUnlocked = (subjectId: string | number) => {
-    if (subscriptionStatus?.hasActivePlan && (subscriptionStatus?.subscription as any)?.accessScope === 'all') {
+    if (!isPremium || !subscriptionStatus?.subscription) {
+      return false;
+    }
+    const sub = subscriptionStatus.subscription;
+    const scope = sub.accessScope || 'all';
+    if (scope === 'all') {
       return true;
     }
-    const sId = String(subjectId);
-    const nId = Number(subjectId);
-    return (state.unlockedSubjects || []).some(
-      (u) => String(u) === sId || (Number(u) === nId && !Number.isNaN(nId))
-    );
-  };
-
-  const unlockSubject = async (subjectId: string | number) => {
-    const sId = String(subjectId);
-    const current = state.unlockedSubjects || [];
-    if (!current.map(String).includes(sId)) {
-      const updated = [...current, subjectId];
-      await AsyncStorage.setItem(KEYS.unlockedSubjects, JSON.stringify(updated));
-      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-        try { window.localStorage.setItem(KEYS.unlockedSubjects, JSON.stringify(updated)); } catch {}
-      }
-      setState(s => ({ ...s, unlockedSubjects: updated }));
+    if (scope === 'board') {
+      const unlockedBoards = sub.unlockedBoardIds || (sub.boardId ? [String(sub.boardId)] : []);
+      if (unlockedBoards.length === 0) return true;
+      return state.boardId ? unlockedBoards.map(String).includes(String(state.boardId)) : true;
     }
+    if (scope === 'standard') {
+      const unlockedStds = sub.unlockedStandardIds || (sub.standardId ? [String(sub.standardId)] : []);
+      if (unlockedStds.length === 0) return true;
+      return state.standardId ? unlockedStds.map(String).includes(String(state.standardId)) : true;
+    }
+    // For 'subject' and 'chapter', unlock the matching subject card
+    const sId = String(subjectId);
+    const unlocked = sub.unlockedSubjectIds || (sub.subjectId ? [String(sub.subjectId)] : []);
+    return unlocked.map(String).includes(sId);
   };
 
-  const isPremium = 
-    !!subscriptionStatus?.hasActivePlan || 
-    (!!state.activePlanId && 
-    state.activePlanId !== 'free' && 
-    state.plans.some(p => String(p.id) === state.activePlanId));
+  const unlockSubject = async (_subjectId: string | number) => {
+    await refreshSubscription();
+  };
 
   const clearAll = async () => {
     try {
       const { signOut } = await import('firebase/auth');
       const { firebaseAuth } = await import('@/services/firebase');
-      await signOut(firebaseAuth).catch(() => {});
-    } catch {}
+      await signOut(firebaseAuth).catch(() => { });
+    } catch { }
+    clearAuthSession();
     await AsyncStorage.multiRemove(Object.values(KEYS));
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
       try {
         Object.values(KEYS).forEach((k) => window.localStorage.removeItem(k));
-      } catch {}
+      } catch { }
     }
     setSubscriptionStatus(null);
+    setAiStatus(null);
+    setSubscriptionVerified(true);
     setState({
       studentName: null, studentEmail: null, boardId: null, boardName: null,
       standardId: null, standardName: null, lastStudied: null, subjectProgress: {},
@@ -431,12 +637,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AppContext.Provider value={{
-      ...state, setStudent, setBoard, setStandard, setLastStudied,
+      ...state, setStudent, applyLoginSession, setBoard, setStandard, setBoardAndStandard, clearBoardAndStandard, setLastStudied,
       setSubjectTotal, incrementExplored, addTestResult, addChatSession,
       deleteChatSession,
       saveQuestion, unsaveQuestion, recordMistakes, removeMistake, clearMistakes,
       clearAll, isPremium, setActivePlan,
-      subscriptionStatus, refreshSubscription, isSubjectUnlocked, unlockSubject,
+      subscriptionStatus, subscriptionVerified, refreshSubscription, aiStatus, refreshAiStatus, isSubjectUnlocked, unlockSubject,
     }}>
       {children}
     </AppContext.Provider>
