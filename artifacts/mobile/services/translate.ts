@@ -18,6 +18,37 @@ export const LANGUAGES: Language[] = [
   { code: 'ur', name: 'Urdu', native: 'اردو' },
 ];
 
+export const MAX_PREFERRED_LANGUAGES = 2;
+
+const VALID_LANGUAGE_CODES = new Set(LANGUAGES.map((l) => l.code));
+
+export function normalizePreferredLanguages(
+  input: unknown,
+  max = MAX_PREFERRED_LANGUAGES,
+): string[] {
+  const rawList = Array.isArray(input)
+    ? input
+    : typeof input === 'string' && input.trim()
+      ? input.split(',')
+      : [];
+  const unique: string[] = [];
+  for (const item of rawList) {
+    const code = String(item ?? '').trim().toLowerCase();
+    if (!code || !VALID_LANGUAGE_CODES.has(code) || unique.includes(code)) continue;
+    unique.push(code);
+    if (unique.length >= max) break;
+  }
+  return unique;
+}
+
+export function getAllowedLanguages(preferredLanguages?: string[] | null): Language[] {
+  const normalized = normalizePreferredLanguages(preferredLanguages);
+  if (normalized.length === 0) return LANGUAGES;
+  return normalized
+    .map((code) => LANGUAGES.find((l) => l.code === code))
+    .filter((l): l is Language => Boolean(l));
+}
+
 function splitIntoChunks(text: string, maxLen: number): string[] {
   const chunks: string[] = [];
   let current = '';

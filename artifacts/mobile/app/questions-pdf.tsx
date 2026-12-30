@@ -1,7 +1,7 @@
 import { useApp } from '@/context/AppContext';
 import { eduApi, getId, normalizeYunoraQuestion } from '@/services/api';
 import type { Chapter, Question, Subject, Topic } from '@/services/api';
-import { LANGUAGES } from '@/services/translate';
+import { getAllowedLanguages } from '@/services/translate';
 import { renderLatexToHtml } from '@/utils/latex';
 import { loadQuestions, saveQuestions } from '@/store/questionStore';
 import { KNOWLEDGE_PARK_LOGO_DATA_URL } from '@/constants/branding';
@@ -32,6 +32,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 type BuildMode = 'chapter' | 'difficulty' | 'random' | 'custom' | 'quality_cards';
 type Difficulty = 'easy' | 'medium' | 'hard' | 'advanced';
 type AnswerKeyMode = 'none' | 'key_end' | 'solutions_end' | 'inline';
+type ColumnLayout = 'single' | 'double';
 
 type PaperQuestion = Question & {
   _key: string;
@@ -275,6 +276,7 @@ function makeQuestionSheetHtml({
   footer,
   footerRight,
   pageSize,
+  columnLayout = 'single',
   showPageNumbers,
   showAnswerLines,
   questions,
@@ -304,6 +306,7 @@ function makeQuestionSheetHtml({
   footer: string;
   footerRight: string;
   pageSize: 'A4' | 'Letter';
+  columnLayout?: ColumnLayout;
   showPageNumbers: boolean;
   showAnswerLines: boolean;
   questions: PaperQuestion[];
@@ -493,10 +496,12 @@ function makeQuestionSheetHtml({
         : `<header class="examHeader"><div class="headerLogoBox"><img class="logo" src="${escapeHtml(institutionLogo)}" alt="Institution logo"></div><div class="headerCenter">${institution.trim() ? `<div class="institution">${escapeHtml(institution.trim())}</div>` : ''}<h1 class="paperTitle">${escapeHtml(title)}</h1><div class="paperSubject">SUBJECT: ${escapeHtml(subject)}</div>${academicSession.trim() ? `<div class="academicSession">ACADEMIC SESSION: ${escapeHtml(academicSession.trim())}</div>` : ''}</div><div></div></header>`
     : `<header class="examHeader"><div></div><div class="headerCenter">${institution.trim() ? `<div class="institution">${escapeHtml(institution.trim())}</div>` : ''}<h1 class="paperTitle">${escapeHtml(title)}</h1><div class="paperSubject">SUBJECT: ${escapeHtml(subject)}</div>${academicSession.trim() ? `<div class="academicSession">ACADEMIC SESSION: ${escapeHtml(academicSession.trim())}</div>` : ''}</div><div></div></header>`;
 
+  const isTwoCol = columnLayout === 'double';
+
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css"><style>
     @page{
       size:${pageSize} portrait;
-      margin:18mm 14mm 18mm 14mm;
+      margin:${isTwoCol ? '13mm 10mm 15mm 10mm' : '18mm 14mm 18mm 14mm'};
       @top-left{content:"${cssTitle}";font-family:"Times New Roman",Times,Georgia,serif;font-size:8.5pt;color:#444;border-bottom:0.75pt solid #888;padding-bottom:3pt;vertical-align:bottom}
       @top-center{content:" ";border-bottom:0.75pt solid #888;padding-bottom:3pt}
       @top-right{content:"${cssSubject}";font-family:"Times New Roman",Times,Georgia,serif;font-size:8.5pt;color:#444;border-bottom:0.75pt solid #888;padding-bottom:3pt;vertical-align:bottom}
@@ -505,7 +510,7 @@ function makeQuestionSheetHtml({
       @bottom-right{content:"${cssFooterRight}";font-family:"Times New Roman",Times,Georgia,serif;font-size:9pt;color:#111;border-top:0.75pt solid #000;padding-top:4pt;vertical-align:top}
     }
     @page :first{
-      margin-top:14mm;
+      margin-top:${isTwoCol ? '11mm' : '14mm'};
       @top-left{content:none;border:none}
       @top-center{content:none;border:none}
       @top-right{content:none;border:none}
@@ -513,10 +518,10 @@ function makeQuestionSheetHtml({
     *{box-sizing:border-box}
     html,body{margin:0;padding:0;background:#ffffff;color:#000000;-webkit-print-color-adjust:exact;print-color-adjust:exact}
     body{font-family:"Times New Roman",Times,"Noto Serif",Georgia,serif;font-size:11pt;line-height:1.45}
-    .sheetContainer{position:relative;z-index:1;max-width:190mm;margin:0 auto}
+    .sheetContainer{position:relative;z-index:1;max-width:${isTwoCol ? '196mm' : '190mm'};margin:0 auto}
     @media screen{
       body{padding:14px 16px 28px;background:#f5f5f5}
-      .sheetContainer{background:#ffffff;border:1px solid #d4d4d4;padding:18mm 14mm 16mm;box-shadow:0 2px 10px rgba(0,0,0,0.06)}
+      .sheetContainer{background:#ffffff;border:1px solid #d4d4d4;padding:${isTwoCol ? '13mm 10mm 14mm' : '18mm 14mm 16mm'};box-shadow:0 2px 10px rgba(0,0,0,0.06)}
     }
     .watermarkLayer{position:fixed;inset:0;z-index:50;pointer-events:none;user-select:none;overflow:hidden;opacity:${clampedWmOpacity}}
     .watermarkDiagonal{display:flex;align-items:center;justify-content:center}
@@ -548,6 +553,23 @@ function makeQuestionSheetHtml({
     .instructionsList li{margin-bottom:2px}
     .headerDividerBold{border-bottom:1.5px solid #000;margin:6px 0 14px}
     .paperBody{position:relative;z-index:1}
+    .paperBody.twoColumns{column-count:2;column-gap:9mm;column-rule:0.9pt solid #111;font-size:9.3pt;line-height:1.32}
+    .paperBody.twoColumns .paperSection{margin-top:6px}
+    .paperBody.twoColumns .sectionHeaderRow{column-span:all;grid-template-columns:70px 1fr 70px;margin:8px 0 8px;padding-bottom:3px;border-bottom:0.75pt solid #444}
+    .paperBody.twoColumns .sectionHeading{font-size:11.5pt}
+    .paperBody.twoColumns .sectionMarks{font-size:9.5pt}
+    .paperBody.twoColumns .subsectionHeading{margin:6px 0 5px;font-size:10pt}
+    .paperBody.twoColumns .question{margin:0 0 8px;break-inside:avoid;page-break-inside:avoid}
+    .paperBody.twoColumns .promptRow{grid-template-columns:20px 1fr auto;gap:4px}
+    .paperBody.twoColumns .qMarks{margin-left:5px;font-size:8.5pt}
+    .paperBody.twoColumns .optionsGrid{margin:4px 0 1px 20px;gap:3px 8px}
+    .paperBody.twoColumns .optionsGrid4{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .paperBody.twoColumns .optionCell{font-size:8.8pt;line-height:1.28;gap:3px}
+    .paperBody.twoColumns .answerLines{margin:4px 0 2px 20px}
+    .paperBody.twoColumns .answerWriteLine{height:16px}
+    .paperBody.twoColumns .inlineAnswer,.paperBody.twoColumns .inlineExplanation{margin:4px 0 0 20px;padding:4px 7px;font-size:8.5pt;line-height:1.3}
+    .paperBody.twoColumns .diagram{margin:5px 0 2px 20px;padding:4px 6px;font-size:8pt}
+    .paperBody.twoColumns .diagramImage{max-height:135px;max-width:95%;margin:5px auto 4px}
     .paperSection{margin-top:10px}
     .sectionHeaderRow{display:grid;grid-template-columns:90px 1fr 90px;align-items:baseline;margin:10px 0 12px;break-after:avoid;page-break-after:avoid}
     .sectionHeading{margin:0;text-align:center;font-size:13pt;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;color:#000}
@@ -590,7 +612,7 @@ function makeQuestionSheetHtml({
     .solAns{font-weight:700;color:#000}
     .solBody{font-size:10pt;line-height:1.45;color:#111}
     .emptySol{color:#555;font-style:italic}
-  </style></head><body>${watermarkMarkup}<div class="sheetContainer">${headerHtml}${studentFieldsHtml}<table class="infoTable"><tbody><tr><td><span class="infoLabel">EXAMINATION:</span><span class="infoVal">${escapeHtml(examName.trim() || '—')}</span></td><td><span class="infoLabel">CLASS:</span><span class="infoVal">${escapeHtml(grade.trim() || '—')}</span></td><td><span class="infoLabel">TIME ALLOWED:</span><span class="infoVal">${escapeHtml(formattedDuration || '—')}</span></td><td><span class="infoLabel">MAXIMUM MARKS:</span><span class="infoVal">${totalPaperMarks}</span></td></tr></tbody></table>${instructionsHtml || '<div class="headerDividerBold"></div>'}<main class="paperBody">${questionBlocks}</main>${endSectionHtml}<footer class="screenFooter"><span>${escapeHtml(leftFooterText)}</span><span>${showPageNumbers ? 'Page 1' : ''}</span><span>${escapeHtml(rightFooterText)}</span></footer></div></body></html>`;
+  </style></head><body>${watermarkMarkup}<div class="sheetContainer">${headerHtml}${studentFieldsHtml}<table class="infoTable"><tbody><tr><td><span class="infoLabel">EXAMINATION:</span><span class="infoVal">${escapeHtml(examName.trim() || '—')}</span></td><td><span class="infoLabel">CLASS:</span><span class="infoVal">${escapeHtml(grade.trim() || '—')}</span></td><td><span class="infoLabel">TIME ALLOWED:</span><span class="infoVal">${escapeHtml(formattedDuration || '—')}</span></td><td><span class="infoLabel">MAXIMUM MARKS:</span><span class="infoVal">${totalPaperMarks}</span></td></tr></tbody></table>${instructionsHtml || '<div class="headerDividerBold"></div>'}<main class="paperBody${isTwoCol ? ' twoColumns' : ''}">${questionBlocks}</main>${endSectionHtml}<footer class="screenFooter"><span>${escapeHtml(leftFooterText)}</span><span>${showPageNumbers ? 'Page 1' : ''}</span><span>${escapeHtml(rightFooterText)}</span></footer></div></body></html>`;
 }
 
 export default function QuestionsPdfScreen() {
@@ -627,12 +649,25 @@ export default function QuestionsPdfScreen() {
       ).join(', ') || 'Subject',
     [rawSubjectName],
   );
-  const { boardId, standardId, boardName, standardName } = useApp();
+  const { boardId, standardId, boardName, standardName, preferredLanguages } = useApp();
+  const availableLanguages = useMemo(
+    () => getAllowedLanguages(preferredLanguages),
+    [preferredLanguages],
+  );
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
   const isWideScreen = windowWidth >= 1000;
   const [mode, setMode] = useState<BuildMode>('chapter');
-  const [selectedLanguage, setSelectedLanguage] = useState<string>(paramLang || 'en');
+  const [selectedLanguage, setSelectedLanguage] = useState<string>(() =>
+    paramLang && availableLanguages.some((l) => l.code === paramLang)
+      ? paramLang
+      : (availableLanguages[0]?.code ?? 'en'),
+  );
+  useEffect(() => {
+    if (!availableLanguages.some((l) => l.code === selectedLanguage)) {
+      setSelectedLanguage(availableLanguages[0]?.code ?? 'en');
+    }
+  }, [availableLanguages, selectedLanguage]);
   const [selectedSubjectIds, setSelectedSubjectIds] = useState<string[]>([]);
   const [selectedChapterKeys, setSelectedChapterKeys] = useState<string[]>([]);
   const [showChaptersList, setShowChaptersList] = useState(false);
@@ -666,6 +701,7 @@ export default function QuestionsPdfScreen() {
   const [footer, setFooter] = useState('');
   const [footerRight, setFooterRight] = useState('');
   const [pageSize, setPageSize] = useState<'A4' | 'Letter'>('A4');
+  const [columnLayout, setColumnLayout] = useState<ColumnLayout>('single');
   const [showPageNumbers, setShowPageNumbers] = useState(true);
   const [showStudentFields, setShowStudentFields] = useState(true);
   const [showAnswerLines, setShowAnswerLines] = useState(true);
@@ -916,7 +952,6 @@ export default function QuestionsPdfScreen() {
     })),
   );
   const isLoadingTopics = topicQueries.some((query) => query.isLoading);
-  const availableLanguages = LANGUAGES;
   const isLoadingQuestions = isLoadingBank;
   const hasQuestionError = Boolean(bankLoadError);
   const isLoadingChapters = chapterQueries.some((query) => query.isLoading);
@@ -2419,6 +2454,7 @@ export default function QuestionsPdfScreen() {
       footer,
       footerRight,
       pageSize,
+      columnLayout,
       showPageNumbers,
       showAnswerLines,
       questions: paperQuestions.map((question) => ({
@@ -2478,6 +2514,37 @@ export default function QuestionsPdfScreen() {
     : logoSize;
   const topPad = insets.top + (Platform.OS === 'web' ? 24 : 0);
   const canExport = paperQuestions.length > 0 && (questionSource === 'generated' || !isLoadingQuestions);
+
+  const renderQuestionColumnGroup = (
+    items: PaperQuestion[],
+    startIndex: number,
+    isCustomReview?: boolean,
+    sectionId?: string,
+  ) => {
+    if (columnLayout === 'double' && !isCompactMobile && items.length > 1) {
+      const mid = Math.ceil(items.length / 2);
+      const leftItems = items.slice(0, mid);
+      const rightItems = items.slice(mid);
+      return (
+        <View style={styles.previewTwoColWrap}>
+          <View style={styles.previewColHalf}>
+            {leftItems.map((q, idx) =>
+              renderQuestionPreviewCard(q, startIndex + idx, isCustomReview, sectionId),
+            )}
+          </View>
+          <View style={styles.previewColDivider} />
+          <View style={styles.previewColHalf}>
+            {rightItems.map((q, idx) =>
+              renderQuestionPreviewCard(q, startIndex + mid + idx, isCustomReview, sectionId),
+            )}
+          </View>
+        </View>
+      );
+    }
+    return items.map((q, idx) =>
+      renderQuestionPreviewCard(q, startIndex + idx, isCustomReview, sectionId),
+    );
+  };
 
   return (
     <View style={styles.root}>
@@ -4140,6 +4207,29 @@ export default function QuestionsPdfScreen() {
                   </View>
                 </View>
 
+                <View style={styles.inlineControl}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.fieldLabel}>Column Layout</Text>
+                    <Text style={styles.helperText}>2 columns adds a middle line to fit more Qs per page</Text>
+                  </View>
+                  <View style={styles.chipRow}>
+                    {([
+                      { id: 'single', label: '1 Column' },
+                      { id: 'double', label: '2 Columns' },
+                    ] as const).map((col) => (
+                      <Pressable
+                        key={col.id}
+                        style={[styles.subsectionChip, columnLayout === col.id && styles.subsectionChipActive]}
+                        onPress={() => setColumnLayout(col.id)}
+                      >
+                        <Text style={[styles.subsectionChipText, columnLayout === col.id && styles.subsectionChipTextActive]}>
+                          {col.label}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+
                 <View style={styles.switchRow}>
                   <View style={styles.switchCopy}>
                     <Text style={styles.switchTitle}>Page Numbers</Text>
@@ -4596,6 +4686,14 @@ export default function QuestionsPdfScreen() {
                 )}
 
                 {/* Question List in Sheet */}
+                {columnLayout === 'double' && paperQuestions.length > 0 && (
+                  <View style={styles.twoColPreviewBanner}>
+                    <Ionicons name="pause-outline" size={13} color="#C85C3E" />
+                    <Text style={styles.twoColPreviewBannerText}>
+                      2-Column Layout Active · Center divider line applied in PDF (~20 Qs/page)
+                    </Text>
+                  </View>
+                )}
                 <View style={styles.questionsListSheet}>
                   {questionSource !== 'generated' && isLoadingQuestions && paperQuestions.length === 0 ? (
                     <View style={styles.loadingRow}>
@@ -4624,18 +4722,22 @@ export default function QuestionsPdfScreen() {
                               {section.subsections.map((subsection) => {
                                 const subsectionQuestions = section.questions.filter((question) => question._subsectionName === subsection);
                                 if (!subsectionQuestions.length) return null;
+                                const subStart = runningNum;
+                                runningNum += subsectionQuestions.length;
                                 return (
                                   <View key={`review:${section.id}:${subsection}`}>
                                     {showSubHeading && <Text style={styles.reviewSubsectionTitle}>{subsection}</Text>}
-                                    {subsectionQuestions.map((question) =>
-                                      renderQuestionPreviewCard(question, runningNum++, true, section.id),
-                                    )}
+                                    {renderQuestionColumnGroup(subsectionQuestions, subStart, true, section.id)}
                                   </View>
                                 );
                               })}
-                              {section.questions.filter((question) => !question._subsectionName).map((question) =>
-                                renderQuestionPreviewCard(question, runningNum++, true, section.id),
-                              )}
+                              {(() => {
+                                const ungrouped = section.questions.filter((question) => !question._subsectionName);
+                                if (!ungrouped.length) return null;
+                                const start = runningNum;
+                                runningNum += ungrouped.length;
+                                return renderQuestionColumnGroup(ungrouped, start, true, section.id);
+                              })()}
                             </View>
                           );
                         });
@@ -4659,7 +4761,7 @@ export default function QuestionsPdfScreen() {
                       </Pressable>
                     </View>
                   ) : paperQuestions.length > 0 ? (
-                    paperQuestions.map((question, index) => renderQuestionPreviewCard(question, index))
+                    renderQuestionColumnGroup(paperQuestions, 0)
                   ) : (
                     <View style={styles.emptySheetState}>
                       <Ionicons name="options-outline" size={36} color="#C9BEB6" />
@@ -5297,4 +5399,9 @@ const styles = StyleSheet.create({
   qualityOptionChip: { flexDirection: 'row', alignItems: 'flex-start', gap: 4, minWidth: '45%', flexShrink: 1 },
   qualityOptionLetter: { fontSize: 10.5, fontWeight: '700', color: '#76645B', marginTop: 2 },
   qualityOptionsPreview: { fontSize: 11, color: '#5A4A42', lineHeight: 16 },
+  twoColPreviewBanner: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: '#FFF6F0', borderWidth: 1, borderColor: '#F0D8C9', marginBottom: 10 },
+  twoColPreviewBannerText: { fontSize: 10.5, fontWeight: '700', color: '#A84932' },
+  previewTwoColWrap: { flexDirection: 'row', alignItems: 'stretch', gap: 10 },
+  previewColHalf: { flex: 1, minWidth: 0, gap: 6 },
+  previewColDivider: { width: 1, backgroundColor: '#111111', marginVertical: 4 },
 });

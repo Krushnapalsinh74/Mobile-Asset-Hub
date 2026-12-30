@@ -6,6 +6,7 @@ import { useColors } from '@/hooks/useColors';
 import { eduApi, getId, PlanError } from '@/services/api';
 import type { Chapter, Subject, Topic } from '@/services/api';
 import { sendGroqChat } from '@/services/groq';
+import { getAllowedLanguages, normalizePreferredLanguages } from '@/services/translate';
 import { APP_NAME, APP_TAGLINE, KNOWLEDGE_PARK_LOGO_DATA_URL } from '@/constants/branding';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -14,7 +15,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as Print from 'expo-print';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -427,6 +428,7 @@ export default function ChatScreen() {
     boardName,
     standardId,
     standardName,
+    preferredLanguages,
     studentName,
     studentEmail,
     testHistory,
@@ -472,9 +474,31 @@ export default function ChatScreen() {
   const [selChapterName, setSelChapterName] = useState(params.chapterName ?? '');
   const [selTopicId, setSelTopicId] = useState(params.topicId ?? '');
   const [selTopicName, setSelTopicName] = useState(params.topicName ?? '');
-  const [selLanguage, setSelLanguage] = useState<string>('en');
+  const allowedChatLanguages = useMemo<ChatLanguageOption[]>(() => {
+    const normalized = normalizePreferredLanguages(preferredLanguages);
+    if (normalized.length === 0) return CHAT_LANGUAGES;
+    return getAllowedLanguages(normalized).map((lang) => {
+      const existing = CHAT_LANGUAGES.find((c) => c.code === lang.code);
+      return (
+        existing ?? {
+          code: lang.code,
+          label: lang.name,
+          native: lang.native,
+          flag: '🌐',
+        }
+      );
+    });
+  }, [preferredLanguages]);
+  const [selLanguage, setSelLanguage] = useState<string>(
+    () => allowedChatLanguages[0]?.code ?? 'en',
+  );
+  useEffect(() => {
+    if (!allowedChatLanguages.some((l) => l.code === selLanguage)) {
+      setSelLanguage(allowedChatLanguages[0]?.code ?? 'en');
+    }
+  }, [allowedChatLanguages, selLanguage]);
   const selLanguageObj =
-    CHAT_LANGUAGES.find((l) => l.code === selLanguage) ?? CHAT_LANGUAGES[0];
+    allowedChatLanguages.find((l) => l.code === selLanguage) ?? allowedChatLanguages[0];
 
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [chapters, setChapters] = useState<Chapter[]>([]);
@@ -1115,7 +1139,7 @@ Provide clear options for me to choose from, and embed the printable cheat sheet
       : openPicker === 'topic'
       ? topics
       : openPicker === 'language'
-      ? CHAT_LANGUAGES.map((l) => ({
+      ? allowedChatLanguages.map((l) => ({
           id: l.code,
           name: `${l.flag}  ${l.label} (${l.native})`,
         }))

@@ -140,6 +140,7 @@ export async function registerManualStudent(payload: {
   standardId?: string | number | null;
   standardName?: string | null;
   preferredLanguage?: string;
+  preferredLanguages?: string[];
 }): Promise<{ token: string; user: UserProfile & { id: number }; isNewUser: boolean }> {
   const cleanEmail = payload.email.trim().toLowerCase();
   const r = await fetch(`${YUNORA_BASE}/student/auth/register`, {
@@ -757,6 +758,8 @@ export interface OtpUserProfile {
   boardName?: string;
   standardId?: string;
   standardName?: string;
+  preferredLanguage?: string;
+  preferredLanguages?: string[];
 }
 
 export interface OtpVerifyResult {
@@ -850,6 +853,7 @@ export interface UserProfile {
   name?: string | null;
   phone?: string | null;
   preferredLanguage?: string | null;
+  preferredLanguages?: string[] | null;
   boardId?: string | null;
   boardName?: string | null;
   standardId?: string | null;

@@ -1,5 +1,6 @@
 import { useApp } from '@/context/AppContext';
 import { eduApi, getId, Board, Standard } from '@/services/api';
+import { LANGUAGES, MAX_PREFERRED_LANGUAGES, normalizePreferredLanguages } from '@/services/translate';
 import { Ionicons } from '@expo/vector-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
@@ -46,7 +47,7 @@ function getClassNum(name: string) {
 }
 
 export default function OnboardingScreen() {
-  const { setBoardAndStandard, refreshSubscription } = useApp();
+  const { setBoardAndStandard, refreshSubscription, preferredLanguages } = useApp();
   const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
@@ -59,6 +60,10 @@ export default function OnboardingScreen() {
 
   const [selectedBoard, setSelectedBoard] = useState<Board | null>(null);
   const [selectedStandard, setSelectedStandard] = useState<Standard | null>(null);
+  const [selectedLanguages, setSelectedLanguages] = useState<string[]>(() =>
+    normalizePreferredLanguages(preferredLanguages),
+  );
+  const [langLimitNotice, setLangLimitNotice] = useState(false);
 
   const boardsQuery = useQuery({ queryKey: ['boards'], queryFn: eduApi.getBoards });
   const standardsQuery = useQuery({
@@ -80,14 +85,32 @@ export default function OnboardingScreen() {
     setSelectedStandard(std);
   };
 
+  const handleLanguageToggle = (code: string) => {
+    Haptics.selectionAsync();
+    setSelectedLanguages((prev) => {
+      if (prev.includes(code)) {
+        setLangLimitNotice(false);
+        return prev.filter((c) => c !== code);
+      }
+      if (prev.length >= MAX_PREFERRED_LANGUAGES) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+        setLangLimitNotice(true);
+        return prev;
+      }
+      setLangLimitNotice(false);
+      return [...prev, code];
+    });
+  };
+
   const handleNext = async () => {
-    if (!selectedBoard || !selectedStandard) return;
+    if (!selectedBoard || !selectedStandard || selectedLanguages.length === 0) return;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     await setBoardAndStandard(
       getId(selectedBoard),
       selectedBoard.name,
       getId(selectedStandard),
-      selectedStandard.name
+      selectedStandard.name,
+      selectedLanguages,
     );
     const sub = await refreshSubscription().catch(() => null);
     queryClient.invalidateQueries({ queryKey: ['user-profile'] });
@@ -252,21 +275,80 @@ export default function OnboardingScreen() {
               </View>
             )}
 
+            {selectedBoard && selectedStandard && (
+              <View style={styles.selectionSection}>
+                <View style={styles.sectionHeading}>
+                  <View style={styles.stepBadge}><Text style={styles.stepBadgeText}>03</Text></View>
+                  <View style={styles.sectionHeadingText}>
+                    <Text style={styles.sectionTitle}>Choose your languages</Text>
+                    <Text style={styles.sectionSub}>
+                      Select up to {MAX_PREFERRED_LANGUAGES} languages ({selectedLanguages.length}/{MAX_PREFERRED_LANGUAGES} selected).
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.langGrid}>
+                  {LANGUAGES.map((lang) => {
+                    const isSelected = selectedLanguages.includes(lang.code);
+                    const isDisabled = !isSelected && selectedLanguages.length >= MAX_PREFERRED_LANGUAGES;
+                    return (
+                      <Pressable
+                        key={lang.code}
+                        style={[
+                          styles.langCard,
+                          isSelected && styles.langCardSelected,
+                          isDisabled && styles.langCardDisabled,
+                        ]}
+                        onPress={() => handleLanguageToggle(lang.code)}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: isSelected }}
+                      >
+                        <View style={styles.langCardCopy}>
+                          <Text style={[styles.langNative, isSelected && styles.langNativeSelected]}>
+                            {lang.native}
+                          </Text>
+                          <Text style={[styles.langName, isSelected && styles.langNameSelected]}>
+                            {lang.name}
+                          </Text>
+                        </View>
+                        <View style={[styles.boardSelectMark, isSelected && styles.boardSelectMarkSelected]}>
+                          {isSelected && <Ionicons name="checkmark" size={11} color="#FFF" />}
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                {langLimitNotice && (
+                  <Text style={styles.langLimitText}>
+                    Maximum {MAX_PREFERRED_LANGUAGES} languages allowed. Tap a selected language to swap it.
+                  </Text>
+                )}
+              </View>
+            )}
+
             <View style={[styles.footer, isDesktop && styles.desktopFooter]}>
               <View style={styles.selectionSummary}>
                 <Ionicons name="sparkles-outline" size={17} color="#C85C3E" />
                 <Text style={styles.selectionSummaryText} numberOfLines={2}>
-                  {selectedBoard && selectedStandard
-                    ? `${selectedBoard.name} • ${selectedStandard.name}`
-                    : selectedBoard
-                      ? `${selectedBoard.name} selected`
-                      : 'Your choices will personalize your learning'}
+                  {selectedBoard && selectedStandard && selectedLanguages.length > 0
+                    ? `${selectedBoard.name} • ${selectedStandard.name} • ${selectedLanguages
+                        .map((c) => LANGUAGES.find((l) => l.code === c)?.name || c)
+                        .join(' & ')}`
+                    : selectedBoard && selectedStandard
+                      ? `${selectedBoard.name} • ${selectedStandard.name} — pick 1–2 languages`
+                      : selectedBoard
+                        ? `${selectedBoard.name} selected`
+                        : 'Your choices will personalize your learning'}
                 </Text>
               </View>
               <Pressable
-                style={[styles.nextBtn, (!selectedBoard || !selectedStandard) && styles.nextBtnDisabled]}
+                style={[
+                  styles.nextBtn,
+                  (!selectedBoard || !selectedStandard || selectedLanguages.length === 0) && styles.nextBtnDisabled,
+                ]}
                 onPress={handleNext}
-                disabled={!selectedBoard || !selectedStandard}
+                disabled={!selectedBoard || !selectedStandard || selectedLanguages.length === 0}
               >
                 <Text style={styles.nextBtnText}>Continue</Text>
                 <Ionicons name="arrow-forward" size={17} color="#FFF" />
@@ -285,7 +367,7 @@ const styles = StyleSheet.create({
   scrollContent: { flexGrow: 1, paddingHorizontal: 16, justifyContent: 'center' },
   desktopScrollContent: { paddingHorizontal: 24, paddingVertical: 16 },
   layout: { width: '100%', maxWidth: 1440, alignSelf: 'center' },
-  desktopLayout: { flex: 1, flexDirection: 'row', alignItems: 'stretch', gap: 20, maxHeight: 900 },
+  desktopLayout: { flex: 1, flexDirection: 'row', alignItems: 'stretch', gap: 20 },
   brandPanel: {
     flex: 0.9,
     minWidth: 0,
@@ -385,6 +467,27 @@ const styles = StyleSheet.create({
   stdTextSelected: { color: '#B54F35' },
   stdCheck: { position: 'absolute', top: 6, right: 6, width: 16, height: 16, borderRadius: 8, borderWidth: 1, borderColor: '#E6DCD2', alignItems: 'center', justifyContent: 'center' },
   stdCheckSelected: { backgroundColor: '#F6DFD2', borderColor: '#F6DFD2' },
+  langGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  langCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E7DCD2',
+    backgroundColor: '#FFFCF8',
+    minWidth: 112,
+  },
+  langCardSelected: { borderColor: '#C85C3E', backgroundColor: '#FFF3EA' },
+  langCardDisabled: { opacity: 0.52 },
+  langCardCopy: { flexShrink: 1 },
+  langNative: { fontSize: 12, fontWeight: '800', color: '#3D2D27' },
+  langNativeSelected: { color: '#9E3F2B' },
+  langName: { fontSize: 9.5, fontWeight: '600', color: '#8B786B', marginTop: 1 },
+  langNameSelected: { color: '#B54F35' },
+  langLimitText: { fontSize: 11, color: '#B54F35', fontWeight: '600', marginTop: 8 },
   footer: { marginTop: 4, gap: 10 },
   desktopFooter: { flexDirection: 'row', alignItems: 'center' },
   selectionSummary: { minHeight: 38, flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 11, backgroundColor: '#F7EEE5', borderRadius: 11 },

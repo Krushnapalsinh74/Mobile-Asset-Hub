@@ -5,6 +5,7 @@ import { useApp } from '@/context/AppContext';
 import { useColors } from '@/hooks/useColors';
 import { useAppSettings } from '@/hooks/useAppSettings';
 import { useUserProfile } from '@/hooks/useUserProfile';
+import { LANGUAGES, MAX_PREFERRED_LANGUAGES, normalizePreferredLanguages } from '@/services/translate';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -28,6 +29,8 @@ export default function SettingsScreen() {
     studentEmail,
     boardName,
     standardName,
+    preferredLanguages,
+    setPreferredLanguages,
     isPremium,
     subscriptionStatus,
     refreshSubscription,
@@ -41,6 +44,71 @@ export default function SettingsScreen() {
   const isDesktop = Platform.OS === 'web' && width >= 860;
   const { razorpayKey, aiApiKey, appName } = useAppSettings();
   const { profile } = useUserProfile(studentEmail);
+
+  const activeLanguages = normalizePreferredLanguages(
+    preferredLanguages.length > 0 ? preferredLanguages : profile?.preferredLanguages,
+  );
+  const activeLanguagesLabel = activeLanguages.length > 0
+    ? activeLanguages.map((code) => LANGUAGES.find((l) => l.code === code)?.name ?? code).join(' & ')
+    : 'All Languages (tap to set max 2)';
+
+  const handleToggleLanguage = async (code: string) => {
+    Haptics.selectionAsync();
+    const current = activeLanguages;
+    let next: string[];
+    if (current.includes(code)) {
+      if (current.length <= 1) return;
+      next = current.filter((c) => c !== code);
+    } else if (current.length >= MAX_PREFERRED_LANGUAGES) {
+      next = [current[1]!, code];
+    } else {
+      next = [...current, code];
+    }
+    await setPreferredLanguages(next).catch(() => {});
+  };
+
+  const renderLanguageSelector = (textCol: string, mutedCol: string, borderCol: string) => (
+    <View style={{ padding: 16, gap: 10 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+          <View style={[styles.listIconBg, { backgroundColor: '#FFF3EA' }]}>
+            <Ionicons name="language-outline" size={18} color="#C85C3E" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.listTitle, { color: textCol }]}>
+              Preferred Languages ({activeLanguages.length}/{MAX_PREFERRED_LANGUAGES} max)
+            </Text>
+            <Text style={[styles.listSub, { color: mutedCol }]}>
+              Shown in Tests, PDFs & AI Tutor
+            </Text>
+          </View>
+        </View>
+      </View>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
+        {LANGUAGES.map((lang) => {
+          const isSel = activeLanguages.includes(lang.code);
+          return (
+            <Pressable
+              key={lang.code}
+              onPress={() => handleToggleLanguage(lang.code)}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: isSel ? '#C85C3E' : borderCol,
+                backgroundColor: isSel ? '#FFF0E8' : 'transparent',
+              }}
+            >
+              <Text style={{ fontSize: 11.5, fontWeight: isSel ? '700' : '500', color: isSel ? '#9E3F2B' : textCol }}>
+                {lang.native} ({lang.name})
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
 
   const sub = subscriptionStatus?.subscription;
   const formatDateTime = (iso?: string | null) => {
@@ -201,6 +269,7 @@ export default function SettingsScreen() {
                 <View style={styles.pillsRow}>
                   <View style={styles.infoPill}><Ionicons name="book-outline" size={13} color="#C85C3E" /><Text style={styles.infoPillText}>{standardName || profile?.standardName || 'Not Selected'}</Text></View>
                   <View style={styles.infoPill}><Ionicons name="school-outline" size={13} color="#C85C3E" /><Text style={styles.infoPillText} numberOfLines={2}>{boardName || profile?.boardName || 'Not Selected'}</Text></View>
+                  <View style={styles.infoPill}><Ionicons name="language-outline" size={13} color="#C85C3E" /><Text style={styles.infoPillText} numberOfLines={1}>{activeLanguagesLabel}</Text></View>
                 </View>
                 <View style={[styles.quoteBanner, { marginTop: 14 }]}>
                   <View style={{ flex: 1, paddingRight: 32 }}><Text style={styles.quoteText}>&ldquo;Consistent learning today leads to brighter tomorrows.&rdquo;</Text></View>
@@ -246,6 +315,8 @@ export default function SettingsScreen() {
                   <Pressable style={styles.listItem} onPress={handleChangeBoard}><View style={[styles.listIconBg,{backgroundColor:'#EFF6FF'}]}><Ionicons name="school" size={18} color="#C85C3E"/></View><View style={styles.listInfo}><Text style={styles.listTitle}>Educational Board</Text><Text style={styles.listSub}>{boardName || profile?.boardName || 'Not Selected (Tap to Choose)'}</Text></View><Ionicons name="chevron-forward" size={16} color="#CBD5E1"/></Pressable>
                   <View style={styles.divider}/>
                   <Pressable style={styles.listItem} onPress={handleChangeBoard}><View style={[styles.listIconBg,{backgroundColor:'#EFF6FF'}]}><Ionicons name="layers" size={18} color="#C85C3E"/></View><View style={styles.listInfo}><Text style={styles.listTitle}>Class / Grade</Text><Text style={styles.listSub}>{standardName || profile?.standardName || 'Not Selected (Tap to Choose)'}</Text></View><Ionicons name="chevron-forward" size={16} color="#CBD5E1"/></Pressable>
+                  <View style={styles.divider}/>
+                  {renderLanguageSelector('#3D2D27', '#76645B', '#E8DFD5')}
                 </View>
               </View>
             </View>
@@ -279,6 +350,7 @@ export default function SettingsScreen() {
               <View style={styles.pillsRow}>
                 <View style={[styles.infoPill, { backgroundColor: colors.background, borderColor: colors.border }]}><Ionicons name="book-outline" size={13} color="#C85C3E" /><Text style={[styles.infoPillText, { color: colors.text }]} numberOfLines={1}>{standardName || profile?.standardName || 'Not Selected'}</Text></View>
                 <View style={[styles.infoPill, { backgroundColor: colors.background, borderColor: colors.border }]}><Ionicons name="school-outline" size={13} color="#C85C3E" /><Text style={[styles.infoPillText, { color: colors.text }]} numberOfLines={1}>{boardName || profile?.boardName || 'Not Selected'}</Text></View>
+                <View style={[styles.infoPill, { backgroundColor: colors.background, borderColor: colors.border }]}><Ionicons name="language-outline" size={13} color="#C85C3E" /><Text style={[styles.infoPillText, { color: colors.text }]} numberOfLines={1}>{activeLanguagesLabel}</Text></View>
               </View>
             </View>
             <View style={styles.quoteBanner}><View style={{ flex: 1, paddingRight: 40 }}><Text style={styles.quoteText}>&ldquo;Consistent learning today leads to brighter tomorrows.&rdquo;</Text></View><View style={styles.quoteIconWrap}><Ionicons name="leaf" size={28} color="#4F936C" /></View></View>
@@ -311,6 +383,8 @@ export default function SettingsScreen() {
               <Pressable style={styles.listItem} onPress={handleChangeBoard}><View style={[styles.listIconBg,{backgroundColor:'#EFF6FF'}]}><Ionicons name="school" size={18} color="#C85C3E"/></View><View style={styles.listInfo}><Text style={[styles.listTitle,{color:colors.text}]}>Educational Board</Text><Text style={[styles.listSub,{color:colors.mutedForeground}]}>{boardName || profile?.boardName || 'Not Selected (Tap to Choose)'}</Text></View><Ionicons name="chevron-forward" size={16} color="#CBD5E1"/></Pressable>
               <View style={[styles.divider,{backgroundColor:colors.border}]}/>
               <Pressable style={styles.listItem} onPress={handleChangeBoard}><View style={[styles.listIconBg,{backgroundColor:'#EFF6FF'}]}><Ionicons name="layers" size={18} color="#C85C3E"/></View><View style={styles.listInfo}><Text style={[styles.listTitle,{color:colors.text}]}>Class / Grade</Text><Text style={[styles.listSub,{color:colors.mutedForeground}]}>{standardName || profile?.standardName || 'Not Selected (Tap to Choose)'}</Text></View><Ionicons name="chevron-forward" size={16} color="#CBD5E1"/></Pressable>
+              <View style={[styles.divider,{backgroundColor:colors.border}]}/>
+              {renderLanguageSelector(colors.text, colors.mutedForeground, colors.border)}
             </View>
           </View>
           <View style={styles.sectionWrap}>

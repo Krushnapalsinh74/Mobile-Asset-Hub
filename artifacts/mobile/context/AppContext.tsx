@@ -12,6 +12,7 @@ import {
   SubscriptionStatusResponse,
   type SubscriptionPlan,
 } from '@/services/api';
+import { normalizePreferredLanguages } from '@/services/translate';
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 
@@ -93,6 +94,7 @@ interface AppState {
   boardName: string | null;
   standardId: string | null;
   standardName: string | null;
+  preferredLanguages: string[];
   lastStudied: LastStudied | null;
   subjectProgress: Record<string, SubjectProgress>;
   testHistory: TestResult[];
@@ -117,10 +119,18 @@ interface AppContextValue extends AppState {
       boardName?: string | null;
       standardId?: string | null;
       standardName?: string | null;
+      preferredLanguages?: string[] | null;
       activePlanId?: string | null;
     } | null
   ) => Promise<boolean>;
-  setBoardAndStandard: (bId: string, bName: string, sId: string, sName: string) => Promise<void>;
+  setBoardAndStandard: (
+    bId: string,
+    bName: string,
+    sId: string,
+    sName: string,
+    preferredLanguages?: string[]
+  ) => Promise<void>;
+  setPreferredLanguages: (langs: string[]) => Promise<void>;
   clearBoardAndStandard: () => Promise<void>;
   setLastStudied: (data: LastStudied) => Promise<void>;
   setSubjectTotal: (subjectId: string, total: number) => Promise<void>;
@@ -155,6 +165,7 @@ const KEYS = {
   boardName: '@edu:boardName',
   standardId: '@edu:standardId',
   standardName: '@edu:standardName',
+  preferredLanguages: '@edu:preferredLanguages',
   lastStudied: '@edu:lastStudied',
   subjectProgress: '@edu:subjectProgress',
   testHistory: '@edu:testHistory',
@@ -203,6 +214,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       boardName: defaultBoardName,
       standardId: defaultStdId,
       standardName: defaultStdName,
+      preferredLanguages: normalizePreferredLanguages(getInitialSync(KEYS.preferredLanguages, [])),
       lastStudied: getInitialSync(KEYS.lastStudied, null),
       subjectProgress: getInitialSync(KEYS.subjectProgress, {}),
       testHistory: getInitialSync(KEYS.testHistory, []),
@@ -287,6 +299,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         boardName: map[KEYS.boardName] ?? prev.boardName,
         standardId: map[KEYS.standardId] ?? prev.standardId,
         standardName: map[KEYS.standardName] ?? prev.standardName,
+        preferredLanguages: map[KEYS.preferredLanguages] !== undefined && map[KEYS.preferredLanguages] !== null
+          ? normalizePreferredLanguages(parse(map[KEYS.preferredLanguages], prev.preferredLanguages))
+          : prev.preferredLanguages,
         lastStudied: parse(map[KEYS.lastStudied], prev.lastStudied),
         subjectProgress: parse(map[KEYS.subjectProgress], prev.subjectProgress),
         testHistory: parse(map[KEYS.testHistory], prev.testHistory),
@@ -330,6 +345,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       boardName?: string | null;
       standardId?: string | null;
       standardName?: string | null;
+      preferredLanguages?: string[] | null;
       activePlanId?: string | null;
     } | null
   ): Promise<boolean> => {
@@ -338,6 +354,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const nextBoardName = hasProfileBoard ? String(profile!.boardName || '') : null;
     const nextStdId = hasProfileBoard ? String(profile!.standardId) : null;
     const nextStdName = hasProfileBoard ? String(profile!.standardName || '') : null;
+    const nextLangs = normalizePreferredLanguages(profile?.preferredLanguages);
     const nextPlanId = profile?.activePlanId ? String(profile.activePlanId) : null;
 
     const toSet: Array<[string, string]> = [
@@ -355,6 +372,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       );
     } else {
       toRemove.push(KEYS.boardId, KEYS.boardName, KEYS.standardId, KEYS.standardName);
+    }
+    if (nextLangs.length > 0) {
+      toSet.push([KEYS.preferredLanguages, JSON.stringify(nextLangs)]);
+    } else {
+      toRemove.push(KEYS.preferredLanguages);
     }
     if (nextPlanId) {
       toSet.push([KEYS.activePlanId, nextPlanId]);
@@ -383,6 +405,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       boardName: nextBoardName,
       standardId: nextStdId,
       standardName: nextStdName,
+      preferredLanguages: nextLangs,
       activePlanId: null,
       unlockedSubjects: [],
     }));
@@ -393,13 +416,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return hasProfileBoard;
   };
 
-  const setBoardAndStandard = async (bId: string, bName: string, sId: string, sName: string) => {
-    await AsyncStorage.multiSet([
+  const setBoardAndStandard = async (
+    bId: string,
+    bName: string,
+    sId: string,
+    sName: string,
+    preferredLanguages?: string[]
+  ) => {
+    const normalizedLangs = preferredLanguages !== undefined
+      ? normalizePreferredLanguages(preferredLanguages)
+      : state.preferredLanguages;
+    const pairs: Array<[string, string]> = [
       [KEYS.boardId, String(bId)],
       [KEYS.boardName, String(bName)],
       [KEYS.standardId, String(sId)],
       [KEYS.standardName, String(sName)],
-    ]);
+    ];
+    if (preferredLanguages !== undefined) {
+      pairs.push([KEYS.preferredLanguages, JSON.stringify(normalizedLangs)]);
+    }
+    await AsyncStorage.multiSet(pairs);
     const email = state.studentEmail ?? '';
     setState(s => ({
       ...s,
@@ -407,6 +443,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       boardName: String(bName),
       standardId: String(sId),
       standardName: String(sName),
+      preferredLanguages: normalizedLangs,
     }));
     if (email) {
       await localApi.saveProfile({
@@ -415,12 +452,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         boardName: String(bName),
         standardId: String(sId),
         standardName: String(sName),
+        ...(normalizedLangs.length > 0
+          ? { preferredLanguages: normalizedLangs, preferredLanguage: normalizedLangs[0] }
+          : {}),
       });
       otpApi.saveProfile(email, {
         boardId: String(bId),
         boardName: String(bName),
         standardId: String(sId),
         standardName: String(sName),
+        ...(normalizedLangs.length > 0
+          ? { preferredLanguages: normalizedLangs, preferredLanguage: normalizedLangs[0] }
+          : {}),
+      }).catch(() => { });
+    }
+  };
+
+  const setPreferredLanguages = async (langs: string[]) => {
+    const normalizedLangs = normalizePreferredLanguages(langs);
+    await AsyncStorage.setItem(KEYS.preferredLanguages, JSON.stringify(normalizedLangs));
+    const email = state.studentEmail ?? '';
+    setState(s => ({ ...s, preferredLanguages: normalizedLangs }));
+    if (email && normalizedLangs.length > 0) {
+      await localApi.saveProfile({
+        email,
+        preferredLanguages: normalizedLangs,
+        preferredLanguage: normalizedLangs[0],
+      });
+      otpApi.saveProfile(email, {
+        preferredLanguages: normalizedLangs,
+        preferredLanguage: normalizedLangs[0],
       }).catch(() => { });
     }
   };
@@ -629,7 +690,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setSubscriptionVerified(true);
     setState({
       studentName: null, studentEmail: null, boardId: null, boardName: null,
-      standardId: null, standardName: null, lastStudied: null, subjectProgress: {},
+      standardId: null, standardName: null, preferredLanguages: [], lastStudied: null, subjectProgress: {},
       testHistory: [], chatHistory: [], savedQuestions: [], mistakeQuestions: [],
       isLoaded: true, plans: state.plans, activePlanId: null, unlockedSubjects: [],
     });
@@ -637,7 +698,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AppContext.Provider value={{
-      ...state, setStudent, applyLoginSession, setBoard, setStandard, setBoardAndStandard, clearBoardAndStandard, setLastStudied,
+      ...state, setStudent, applyLoginSession, setBoard, setStandard, setBoardAndStandard, setPreferredLanguages, clearBoardAndStandard, setLastStudied,
       setSubjectTotal, incrementExplored, addTestResult, addChatSession,
       deleteChatSession,
       saveQuestion, unsaveQuestion, recordMistakes, removeMistake, clearMistakes,

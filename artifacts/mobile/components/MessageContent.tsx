@@ -2,8 +2,10 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as Print from 'expo-print';
 import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Alert, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useApp } from '@/context/AppContext';
+import { getAllowedLanguages, normalizePreferredLanguages } from '@/services/translate';
 import { saveQuestions } from '@/store/questionStore';
 import { getId } from '@/services/api';
 import type { Subject, Chapter } from '@/services/api';
@@ -811,7 +813,27 @@ export function ExamActionHubCard({
   const [selectedFormat, setSelectedFormat] = useState<'solutions_end' | 'key_end' | 'none'>(
     params.solutions === 'true' || params.solutions === '1' ? 'solutions_end' : 'key_end'
   );
-  const [selectedLang, setSelectedLang] = useState<'en' | 'gu' | 'hi'>('en');
+  const { preferredLanguages } = useApp();
+  const languageOptions = useMemo(() => {
+    const normalized = normalizePreferredLanguages(preferredLanguages);
+    if (normalized.length > 0) {
+      return getAllowedLanguages(normalized).map((l) => ({
+        id: l.code,
+        label: `${l.native}${l.code !== 'en' ? ` (${l.name})` : ''}`,
+      }));
+    }
+    return [
+      { id: 'en', label: '🇬🇧 English' },
+      { id: 'gu', label: '🇮🇳 ગુજરાતી' },
+      { id: 'hi', label: '🇮🇳 हिंदी' },
+    ];
+  }, [preferredLanguages]);
+  const [selectedLang, setSelectedLang] = useState<string>(() => languageOptions[0]?.id ?? 'en');
+  useEffect(() => {
+    if (!languageOptions.some((l) => l.id === selectedLang)) {
+      setSelectedLang(languageOptions[0]?.id ?? 'en');
+    }
+  }, [languageOptions, selectedLang]);
   const [selectedDifficulty, setSelectedDifficulty] = useState<'mixed' | 'easy' | 'medium' | 'hard'>('mixed');
 
   const { sId, sName, cId, cName } = resolveContextIds(
@@ -998,11 +1020,7 @@ export function ExamActionHubCard({
         <View style={hubStyles.optionRow}>
           <Text style={hubStyles.optionLabel}>Language:</Text>
           <View style={hubStyles.pillsRow}>
-            {[
-              { id: 'en', label: '🇬🇧 English' },
-              { id: 'gu', label: '🇮🇳 ગુજરાતી' },
-              { id: 'hi', label: '🇮🇳 हिंदी' },
-            ].map((l) => {
+            {languageOptions.map((l) => {
               const isSel = selectedLang === l.id;
               return (
                 <Pressable
@@ -1010,7 +1028,7 @@ export function ExamActionHubCard({
                   style={[hubStyles.pill, isSel && hubStyles.pillActive]}
                   onPress={() => {
                     Haptics.selectionAsync();
-                    setSelectedLang(l.id as any);
+                    setSelectedLang(l.id);
                   }}
                 >
                   <Text style={[hubStyles.pillText, isSel && hubStyles.pillTextActive]}>

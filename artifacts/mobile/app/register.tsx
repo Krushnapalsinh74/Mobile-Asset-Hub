@@ -9,6 +9,7 @@ import {
   subscriptionApi,
 } from '@/services/api';
 import { firebaseAuth } from '@/services/firebase';
+import { LANGUAGES, MAX_PREFERRED_LANGUAGES } from '@/services/translate';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -55,6 +56,8 @@ export default function RegisterScreen() {
   const [allStandards, setAllStandards] = useState<Standard[]>([]);
   const [selectedBoard, setSelectedBoard] = useState<Board | null>(null);
   const [selectedStandard, setSelectedStandard] = useState<Standard | null>(null);
+  const [selectedLanguages, setSelectedLanguages] = useState<string[]>(['en']);
+  const [langLimitNotice, setLangLimitNotice] = useState(false);
   const [loadingCurriculum, setLoadingCurriculum] = useState(true);
 
   const [loading, setLoading] = useState(false);
@@ -153,6 +156,10 @@ export default function RegisterScreen() {
       setError('Please select your Educational Board and Class / Grade.');
       return;
     }
+    if (selectedLanguages.length === 0) {
+      setError('Please select at least 1 preferred language (max 2).');
+      return;
+    }
 
     setLoading(true);
     setError('');
@@ -193,6 +200,8 @@ export default function RegisterScreen() {
         boardName: selectedBoard?.name || null,
         standardId: selectedStandard ? getId(selectedStandard) : null,
         standardName: selectedStandard?.name || null,
+        preferredLanguage: selectedLanguages[0] || 'en',
+        preferredLanguages: selectedLanguages,
       });
 
       const hasBoard = await applyLoginSession(cleanName, cleanEmail, regRes.user);
@@ -554,6 +563,49 @@ export default function RegisterScreen() {
                     );
                   })}
                 </View>
+              </View>
+            )}
+
+            {selectedBoard && selectedStandard && (
+              <View style={[styles.fieldGroup, isDesktop && styles.desktopFieldGroup]}>
+                <Text style={styles.label}>
+                  Preferred Languages * ({selectedLanguages.length}/{MAX_PREFERRED_LANGUAGES} max)
+                </Text>
+                <View style={styles.chipRow}>
+                  {LANGUAGES.map((lang) => {
+                    const active = selectedLanguages.includes(lang.code);
+                    const disabled = !active && selectedLanguages.length >= MAX_PREFERRED_LANGUAGES;
+                    return (
+                      <Pressable
+                        key={lang.code}
+                        onPress={() => {
+                          setSelectedLanguages((prev) => {
+                            if (prev.includes(lang.code)) {
+                              setLangLimitNotice(false);
+                              return prev.filter((c) => c !== lang.code);
+                            }
+                            if (prev.length >= MAX_PREFERRED_LANGUAGES) {
+                              setLangLimitNotice(true);
+                              return prev;
+                            }
+                            setLangLimitNotice(false);
+                            return [...prev, lang.code];
+                          });
+                        }}
+                        style={[styles.chip, active && styles.chipActive, disabled && { opacity: 0.5 }]}
+                      >
+                        <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                          {lang.native} ({lang.name})
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                {langLimitNotice && (
+                  <Text style={{ fontSize: 11, color: '#B54F35', fontWeight: '600', marginTop: 6 }}>
+                    Maximum {MAX_PREFERRED_LANGUAGES} languages allowed. Tap one to unselect first.
+                  </Text>
+                )}
               </View>
             )}
 

@@ -2,7 +2,7 @@ import { useApp } from '@/context/AppContext';
 import { useColors } from '@/hooks/useColors';
 import { eduApi, getId } from '@/services/api';
 import type { Topic } from '@/services/api';
-import { LANGUAGES } from '@/services/translate';
+import { getAllowedLanguages } from '@/services/translate';
 import { saveQuestions } from '@/store/questionStore';
 import { Ionicons } from '@expo/vector-icons';
 import { useQueries } from '@tanstack/react-query';
@@ -177,7 +177,11 @@ export default function TestConfigScreen() {
     topicName?: string;
   }>();
 
-  const { boardId, standardId, boardName, standardName } = useApp();
+  const { boardId, standardId, boardName, standardName, preferredLanguages } = useApp();
+  const allowedLanguages = useMemo(
+    () => getAllowedLanguages(preferredLanguages),
+    [preferredLanguages],
+  );
   const colors = useColors();
   const insets = useSafeAreaInsets();
 
@@ -245,7 +249,12 @@ export default function TestConfigScreen() {
     hard: 20,
     advanced: 0,
   });
-  const [selectedLang, setSelectedLang] = useState('en');
+  const [selectedLang, setSelectedLang] = useState(() => allowedLanguages[0]?.code ?? 'en');
+  useEffect(() => {
+    if (!allowedLanguages.some((l) => l.code === selectedLang)) {
+      setSelectedLang(allowedLanguages[0]?.code ?? 'en');
+    }
+  }, [allowedLanguages, selectedLang]);
   const [timePreset, setTimePreset] = useState<'auto' | '5' | '10' | '15' | '30' | '60' | 'untimed' | 'custom'>('auto');
   const [customMinutes, setCustomMinutes] = useState('20');
   const [loading, setLoading] = useState(false);
@@ -1578,7 +1587,7 @@ export default function TestConfigScreen() {
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.langRow}
           >
-            {LANGUAGES.map(lang => {
+            {allowedLanguages.map(lang => {
               const active = selectedLang === lang.code;
               return (
                 <Pressable
