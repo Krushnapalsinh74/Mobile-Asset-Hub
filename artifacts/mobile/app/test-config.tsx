@@ -2,7 +2,7 @@ import { useApp } from '@/context/AppContext';
 import { useColors } from '@/hooks/useColors';
 import { eduApi, getId } from '@/services/api';
 import type { Topic } from '@/services/api';
-import { getAllowedLanguages } from '@/services/translate';
+import { getAllowedLanguages, translateText } from '@/services/translate';
 import { saveQuestions } from '@/store/questionStore';
 import { Ionicons } from '@expo/vector-icons';
 import { useQueries } from '@tanstack/react-query';
@@ -249,12 +249,38 @@ export default function TestConfigScreen() {
     hard: 20,
     advanced: 0,
   });
-  const [selectedLang, setSelectedLang] = useState(() => allowedLanguages[0]?.code ?? 'en');
+  const [selectedLangs, setSelectedLangs] = useState<string[]>(() => [
+    allowedLanguages[0]?.code ?? 'en',
+  ]);
   useEffect(() => {
-    if (!allowedLanguages.some((l) => l.code === selectedLang)) {
-      setSelectedLang(allowedLanguages[0]?.code ?? 'en');
+    const validCodes = new Set(allowedLanguages.map((l) => l.code));
+    const filtered = selectedLangs.filter((c) => validCodes.has(c)).slice(0, 2);
+    if (filtered.length === 0) {
+      setSelectedLangs([allowedLanguages[0]?.code ?? 'en']);
+    } else if (filtered.length !== selectedLangs.length) {
+      setSelectedLangs(filtered);
     }
-  }, [allowedLanguages, selectedLang]);
+  }, [allowedLanguages]);
+
+  function toggleQuizLanguage(code: string) {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setSelectedLangs((prev) => {
+      if (prev.includes(code)) {
+        if (prev.length <= 1) return prev;
+        return prev.filter((c) => c !== code);
+      }
+      if (prev.length >= 2) {
+        return [prev[1]!, code];
+      }
+      return [...prev, code];
+    });
+  }
+
+  function selectBothQuizLanguages() {
+    if (allowedLanguages.length < 2) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setSelectedLangs(allowedLanguages.slice(0, 2).map((l) => l.code));
+  }
   const [timePreset, setTimePreset] = useState<'auto' | '5' | '10' | '15' | '30' | '60' | 'untimed' | 'custom'>('auto');
   const [customMinutes, setCustomMinutes] = useState('20');
   const [loading, setLoading] = useState(false);
@@ -427,6 +453,8 @@ export default function TestConfigScreen() {
       let allQuestions: any[] = [];
       let aiGeneratedResultsToSave: { cfg: ChapterConfig; questions: any[] }[] = [];
 
+      const queryLang = selectedLangs.length === 1 ? selectedLangs[0]! : 'en';
+
       if (testMode === 'random') {
         const targetTotal = Math.max(1, Math.min(200, randomTotalCount || 20));
         const activeDiffs: Difficulty[] = randomDifficulties.length > 0 ? randomDifficulties : ['medium'];
@@ -444,7 +472,7 @@ export default function TestConfigScreen() {
             chapterId: resolvedChapterIds.join(','),
             ...(singleTopicId ? { topicId: singleTopicId } : {}),
             ...(activeDiffs.length === 1 ? { difficulty: activeDiffs[0] } : {}),
-            lang: selectedLang,
+            lang: queryLang,
             random: true,
             limit: Math.min(200, Math.max(targetTotal * 3, 120)),
             hideTotal: true,
@@ -658,7 +686,7 @@ export default function TestConfigScreen() {
           const bankQuestions = await eduApi.getBankQuestions({
             chapterId: cfg.chapterId,
             topicId: singleTopicId,
-            lang: selectedLang,
+            lang: queryLang,
           });
 
           // Filter by topic names if multiple topics selected
@@ -834,6 +862,42 @@ export default function TestConfigScreen() {
         firstCfg.chapterName,
       );
 
+      // Ensure bilingual translations exist on questions when 2 languages are selected
+      const extraLangs = selectedLangs.filter((code) => code !== 'en');
+      if (selectedLangs.length > 1 && extraLangs.length > 0) {
+        const missingItems = allQuestions.filter((q) =>
+          extraLangs.some((code) => !q.translations?.[code]?.question),
+        );
+        if (missingItems.length > 0 && missingItems.length <= 35) {
+          setLoadingMsg('🌐 Preparing bilingual translations…');
+          await Promise.all(
+            allQuestions.map(async (q, idx) => {
+              const nextTr = { ...(q.translations ?? {}) };
+              for (const code of extraLangs) {
+                if (!nextTr[code]?.question) {
+                  try {
+                    const [trQ, trOpts] = await Promise.all([
+                      translateText(String(q.question || ''), code),
+                      Array.isArray(q.options) && q.options.length > 0
+                        ? Promise.all(q.options.map((o: string) => translateText(String(o || ''), code)))
+                        : Promise.resolve(undefined),
+                    ]);
+                    nextTr[code] = {
+                      ...(nextTr[code] ?? {}),
+                      question: trQ,
+                      ...(trOpts ? { options: trOpts } : {}),
+                    };
+                  } catch {
+                    // keep fallback if translation API fails
+                  }
+                }
+              }
+              allQuestions[idx] = { ...q, translations: nextTr };
+            }),
+          );
+        }
+      }
+
       const sessionId = saveQuestions(allQuestions);
 
       const doLaunch = () => {
@@ -856,10 +920,13 @@ export default function TestConfigScreen() {
             chapterId: resolvedChapterIds.join(','),
             chapterName: resolvedChapterIds.map((cid) => configs[cid]?.chapterName || cid).join('|||'),
             mode: 'mcq',
+            langs: selectedLangs.join(','),
             ...(resolvedMinutesParam !== '' ? { timeLimitMinutes: resolvedMinutesParam } : {}),
           },
         });
-        if (testMode === 'random') {
+        const queryLang = selectedLangs.length === 1 ? selectedLangs[0]! : 'en';
+
+      if (testMode === 'random') {
           aiGeneratedResultsToSave.forEach(({ cfg, questions: qs }) => {
             if (qs.length === 0) return;
             eduApi
@@ -1574,12 +1641,17 @@ export default function TestConfigScreen() {
           <View style={styles.langHeader}>
             <Ionicons name="language-outline" size={16} color={colors.primary} />
             <Text style={[styles.langTitle, { color: colors.text }]}>Question Language</Text>
-            {selectedLang !== 'en' && (
+            {selectedLangs.length > 1 ? (
+              <View style={[styles.langAiBadge, { backgroundColor: colors.primary + '15' }]}>
+                <Ionicons name="sparkles-outline" size={11} color={colors.primary} />
+                <Text style={[styles.langAiBadgeText, { color: colors.primary }]}>2 Languages</Text>
+              </View>
+            ) : selectedLangs[0] !== 'en' ? (
               <View style={[styles.langAiBadge, { backgroundColor: colors.primary + '15' }]}>
                 <Ionicons name="sparkles-outline" size={11} color={colors.primary} />
                 <Text style={[styles.langAiBadgeText, { color: colors.primary }]}>Translated</Text>
               </View>
-            )}
+            ) : null}
           </View>
 
           <ScrollView
@@ -1588,7 +1660,7 @@ export default function TestConfigScreen() {
             contentContainerStyle={styles.langRow}
           >
             {allowedLanguages.map(lang => {
-              const active = selectedLang === lang.code;
+              const active = selectedLangs.includes(lang.code);
               return (
                 <Pressable
                   key={lang.code}
@@ -1600,10 +1672,7 @@ export default function TestConfigScreen() {
                       borderWidth: active ? 1.5 : 1,
                     },
                   ]}
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    setSelectedLang(lang.code);
-                  }}
+                  onPress={() => toggleQuizLanguage(lang.code)}
                 >
                   <Text style={[styles.langChipNative, { color: active ? '#FFF' : colors.text }]}>
                     {lang.native}
@@ -1616,13 +1685,35 @@ export default function TestConfigScreen() {
                 </Pressable>
               );
             })}
+            {allowedLanguages.length === 2 && (
+              <Pressable
+                style={[
+                  styles.langChip,
+                  {
+                    backgroundColor: selectedLangs.length === 2 ? colors.primary : colors.secondary,
+                    borderColor: selectedLangs.length === 2 ? colors.primary : colors.border,
+                    borderWidth: selectedLangs.length === 2 ? 1.5 : 1,
+                  },
+                ]}
+                onPress={selectBothQuizLanguages}
+              >
+                <Text style={[styles.langChipNative, { fontSize: 13, color: selectedLangs.length === 2 ? '#FFF' : colors.text }]}>
+                  Both (2)
+                </Text>
+                <Text style={[styles.langChipSub, { color: selectedLangs.length === 2 ? 'rgba(255,255,255,0.75)' : colors.mutedForeground }]}>
+                  Bilingual
+                </Text>
+              </Pressable>
+            )}
           </ScrollView>
 
-          {selectedLang !== 'en' && (
+          {(selectedLangs.length > 1 || selectedLangs[0] !== 'en') && (
             <View style={[styles.langHintRow, { borderTopColor: colors.border }]}>
               <Ionicons name="information-circle-outline" size={13} color={colors.mutedForeground} />
               <Text style={[styles.langHintText, { color: colors.mutedForeground }]}>
-                Questions will be translated after generation.
+                {selectedLangs.length > 1
+                  ? 'Bilingual quiz: switch languages anytime or view both side-by-side.'
+                  : 'Questions will be shown in your selected language.'}
               </Text>
             </View>
           )}

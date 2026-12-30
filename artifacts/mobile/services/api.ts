@@ -480,6 +480,12 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
 }
+export interface QuestionTranslation {
+  question?: string;
+  options?: string[];
+  explanation?: string;
+  solution?: string;
+}
 export interface Question {
   id?: string;
   question: string;
@@ -495,6 +501,7 @@ export interface Question {
   difficulty?: string;
   topicId?: string;
   topicName?: string;
+  translations?: Record<string, QuestionTranslation>;
   // Yunora metadata — present on questions from the bank
   chapterId?: string;
   subjectId?: string;
@@ -674,22 +681,60 @@ export function normalizeYunoraQuestion(raw: any): Question {
   // Shuffle options so the correct answer is not always position A
   let finalOptions = baseOptions;
   let finalAnswer = rawAnswer;
+  let shuffleOrder: number[] | null = null;
   if (trimmedAns && baseOptions && baseOptions.length > 1) {
     const correctText = baseOptions[correctIdx] ?? baseOptions[0];
-    // Fisher-Yates shuffle
-    const shuffled = [...baseOptions];
-    for (let i = shuffled.length - 1; i > 0; i--) {
+    // Fisher-Yates shuffle on index permutation so translations stay aligned
+    const indices = baseOptions.map((_, idx) => idx);
+    for (let i = indices.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
-      const tmp = shuffled[i]!;
-      shuffled[i] = shuffled[j]!;
-      shuffled[j] = tmp;
+      const tmp = indices[i]!;
+      indices[i] = indices[j]!;
+      indices[j] = tmp;
     }
+    shuffleOrder = indices;
+    const shuffled = indices.map((idx) => baseOptions![idx]!);
     const newIdx = shuffled.indexOf(correctText);
     if (newIdx >= 0 && correctText !== undefined) {
       finalOptions = shuffled;
       // Update answer to reflect new position (keep just the letter so
       // extractCorrectLetter in test-quiz.tsx can parse it)
       finalAnswer = String.fromCharCode("A".charCodeAt(0) + newIdx);
+    }
+  }
+
+  let normalizedTranslations: Record<string, QuestionTranslation> | undefined;
+  if (raw.translations && typeof raw.translations === "object") {
+    const out: Record<string, QuestionTranslation> = {};
+    for (const [code, trVal] of Object.entries(raw.translations as Record<string, any>)) {
+      if (!trVal || typeof trVal !== "object") continue;
+      const trQ = coerceQuestionText(trVal.question);
+      const rawTrOpts = trVal.options;
+      let trOpts: string[] | undefined;
+      if (typeof rawTrOpts === "string") {
+        trOpts = rawTrOpts
+          .split("\n")
+          .map((line) => line.replace(/^[A-Ea-e]\)\s*/, "").trim())
+          .filter((line) => line.length > 0);
+      } else if (Array.isArray(rawTrOpts)) {
+        trOpts = rawTrOpts
+          .map((opt: unknown) => coerceQuestionText(opt).trim())
+          .filter((opt: string) => opt.length > 0);
+      }
+      if (trOpts && shuffleOrder && trOpts.length === shuffleOrder.length) {
+        trOpts = shuffleOrder.map((idx) => trOpts![idx]!);
+      }
+      const trExpl = coerceQuestionText(trVal.explanation ?? trVal.solution);
+      if (trQ || (trOpts && trOpts.length > 0) || trExpl) {
+        out[code] = {
+          ...(trQ ? { question: trQ } : {}),
+          ...(trOpts && trOpts.length > 0 ? { options: trOpts } : {}),
+          ...(trExpl ? { explanation: trExpl, solution: trExpl } : {}),
+        };
+      }
+    }
+    if (Object.keys(out).length > 0) {
+      normalizedTranslations = out;
     }
   }
 
@@ -717,6 +762,7 @@ export function normalizeYunoraQuestion(raw: any): Question {
     difficulty: raw.difficulty ?? undefined,
     topicId: raw.topicId ?? undefined,
     topicName: raw.topicName ?? undefined,
+    ...(normalizedTranslations ? { translations: normalizedTranslations } : {}),
     chapterId: raw.chapterId,
     subjectId: raw.subjectId,
     boardId: raw.boardId,

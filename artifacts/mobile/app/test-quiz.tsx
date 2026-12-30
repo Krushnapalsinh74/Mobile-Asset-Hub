@@ -18,9 +18,11 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { LANGUAGES } from '@/services/translate';
 
 const OPTION_LABELS = ['A', 'B', 'C', 'D', 'E'];
 const APP_NAME = 'Knowledge Park';
@@ -87,7 +89,7 @@ function getDateString() {
 }
 
 export default function TestQuizScreen() {
-  const { sessionId, questionsJson, subjectId, subjectName, chapterId, chapterName, markingScheme: paramScheme, timeLimitMinutes } = useLocalSearchParams<{
+  const { sessionId, questionsJson, subjectId, subjectName, chapterId, chapterName, markingScheme: paramScheme, timeLimitMinutes, langs } = useLocalSearchParams<{
     sessionId?: string;
     questionsJson?: string;
     subjectId?: string;
@@ -96,6 +98,7 @@ export default function TestQuizScreen() {
     chapterName?: string;
     markingScheme?: 'board' | 'neet' | 'jee';
     timeLimitMinutes?: string;
+    langs?: string;
   }>();
   const {
     studentName, boardId, boardName, standardId, standardName,
@@ -104,6 +107,37 @@ export default function TestQuizScreen() {
   } = useApp();
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const isMobile = width < 768;
+
+  const quizLangs = useMemo(
+    () => (langs || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 2),
+    [langs]
+  );
+  const isBilingual = quizLangs.length === 2;
+  const primaryLang = quizLangs[0] ?? 'en';
+  const secondaryLang = quizLangs[1] ?? '';
+  const [langViewMode, setLangViewMode] = useState<'both' | string>('both');
+  const activeLangView = isBilingual
+    ? (langViewMode === 'both' || quizLangs.includes(langViewMode) ? langViewMode : 'both')
+    : primaryLang;
+  const showBothLangs = isBilingual && activeLangView === 'both';
+
+  const getLangDisplay = useCallback((code: string) => {
+    const found = LANGUAGES.find((l) => l.code === code);
+    return found ? { short: found.code.toUpperCase(), name: found.native || found.name } : { short: code.toUpperCase(), name: code.toUpperCase() };
+  }, []);
+
+  const getLocalizedContent = useCallback((item: Question, langCode?: string) => {
+    const tr = langCode ? item.translations?.[langCode] : undefined;
+    const baseOpts = item.options ?? [];
+    const trOpts = tr?.options && tr.options.length === baseOpts.length ? tr.options : baseOpts;
+    return {
+      question: tr?.question || item.question,
+      options: trOpts,
+      solution: tr?.explanation || tr?.solution || item.solution,
+    };
+  }, []);
 
   const [questions] = useState<Question[]>(() => {
     // Primary: load from in-memory store via sessionId (avoids URL length limits)
@@ -820,7 +854,7 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
                         <Text style={[styles.reviewQNumText, { color: statusColor }]}>{index + 1}</Text>
                       </View>
                       <MathText
-                        text={q.question}
+                        text={getLocalizedContent(q, showBothLangs ? primaryLang : activeLangView).question}
                         style={styles.reviewQuestion}
                         numberOfLines={isExpanded ? undefined : 2}
                       />
@@ -849,10 +883,13 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
                         diagram={(q as any).diagram}
                         diagramId={(q as any).diagramId}
                       />
-                      {q.options?.map((opt, oi) => {
+                      {(q.options ?? []).map((opt, oi) => {
                         const isCorrectOpt = oi === correctIdx;
                         const isUserChoice = userAns === opt;
                         const isWrong = isUserChoice && !userCorrect;
+                        const pOpt = getLocalizedContent(q, showBothLangs ? primaryLang : activeLangView).options[oi] ?? opt;
+                        const sOpt = showBothLangs ? (getLocalizedContent(q, secondaryLang).options[oi] ?? '') : '';
+                        const hasSecondaryOpt = showBothLangs && !!sOpt && sOpt.trim() !== pOpt.trim();
                         return (
                           <View key={oi} style={[styles.reviewOption, {
                             backgroundColor: isCorrectOpt ? '#D1FAE5' : isWrong ? '#FEE2E2' : '#F9FAFB',
@@ -865,10 +902,18 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
                                 {OPTION_LABELS[oi]}
                               </Text>
                             </View>
-                            <MathText
-                              text={opt}
-                              style={[styles.reviewOptText, { color: isCorrectOpt ? '#065F46' : isWrong ? '#991B1B' : '#374151', flex: 1 }]}
-                            />
+                            <View style={{ flex: 1, gap: 2 }}>
+                              <MathText
+                                text={pOpt}
+                                style={[styles.reviewOptText, { color: isCorrectOpt ? '#065F46' : isWrong ? '#991B1B' : '#374151' }]}
+                              />
+                              {hasSecondaryOpt && (
+                                <MathText
+                                  text={sOpt}
+                                  style={[styles.reviewOptText, { fontSize: 12, color: isCorrectOpt ? '#047857' : isWrong ? '#B91C1C' : '#6B7280' }]}
+                                />
+                              )}
+                            </View>
                             {isCorrectOpt && <Ionicons name="checkmark-circle" size={14} color="#4F936C" />}
                             {isWrong && <Ionicons name="close-circle" size={14} color="#DC2626" />}
                           </View>
@@ -880,7 +925,18 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
                             <Ionicons name="bulb" size={13} color="#C85C3E" />
                             <Text style={styles.solutionLabel}>Explanation</Text>
                           </View>
-                          {q.solution && <MathText text={q.solution} style={styles.solutionText} />}
+                          {(() => {
+                            const pSol = getLocalizedContent(q, showBothLangs ? primaryLang : activeLangView).solution;
+                            const sSol = showBothLangs ? getLocalizedContent(q, secondaryLang).solution : '';
+                            return (
+                              <>
+                                {pSol && <MathText text={pSol} style={styles.solutionText} />}
+                                {showBothLangs && sSol && sSol.trim() !== (pSol || '').trim() && (
+                                  <MathText text={sSol} style={[styles.solutionText, { marginTop: 6, color: '#6B7280' }]} />
+                                )}
+                              </>
+                            );
+                          })()}
                           {q.tip && <MathText text={`💡 ${q.tip}`} style={styles.tipText} />}
                         </View>
                       )}
@@ -924,6 +980,15 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
   const q = questions[currentIndex]!;
   const userAns = answers[currentIndex];
   const isLastQ = currentIndex === questions.length - 1;
+  const primaryContent = getLocalizedContent(q, showBothLangs ? primaryLang : activeLangView);
+  const secondaryContent = showBothLangs ? getLocalizedContent(q, secondaryLang) : null;
+  const hasSecondaryQuestion = Boolean(
+    showBothLangs &&
+    secondaryContent &&
+    secondaryContent.question.trim() !== primaryContent.question.trim()
+  );
+  const primaryMeta = getLangDisplay(primaryLang);
+  const secondaryMeta = getLangDisplay(secondaryLang);
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -932,17 +997,21 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
         colors={['#6B382C', '#C85C3E', '#C85C3E']}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
-        style={[styles.quizHeader, { paddingTop: insets.top + (Platform.OS === 'web' ? 67 : 0) + 10 }]}
+        style={[
+          styles.quizHeader,
+          isMobile && styles.quizHeaderCompact,
+          { paddingTop: insets.top + (Platform.OS === 'web' ? 67 : 0) + (isMobile ? 6 : 10) },
+        ]}
       >
         <View style={styles.quizHeaderBlob1} />
         <View style={styles.quizHeaderBlob2} />
 
         <View style={styles.quizHeaderRow}>
           <Pressable
-            style={styles.qCloseBtn}
+            style={[styles.qCloseBtn, isMobile && { width: 34, height: 34, borderRadius: 11 }]}
             onPress={handleBack}
           >
-            <Ionicons name="close" size={18} color="#FFFFFF" />
+            <Ionicons name="close" size={isMobile ? 16 : 18} color="#FFFFFF" />
           </Pressable>
 
           <View style={styles.qHeaderCenter}>
@@ -960,25 +1029,27 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
           </View>
         </View>
 
-        {/* Progress dots */}
-        <View style={styles.progressDots}>
-          {questions.map((_, i) => (
-            <View
-              key={i}
-              style={[
-                styles.progressDot,
-                {
-                  backgroundColor: i < currentIndex
-                    ? 'rgba(255,255,255,0.9)'
-                    : i === currentIndex
-                    ? '#FFFFFF'
-                    : 'rgba(255,255,255,0.3)',
-                  width: i === currentIndex ? 22 : 7,
-                },
-              ]}
-            />
-          ))}
-        </View>
+        {/* Progress dots (hidden on compact mobile views with many questions or bilingual mode to save vertical space) */}
+        {(!isMobile || (!isBilingual && questions.length <= 15)) && (
+          <View style={styles.progressDots}>
+            {questions.map((_, i) => (
+              <View
+                key={i}
+                style={[
+                  styles.progressDot,
+                  {
+                    backgroundColor: i < currentIndex
+                      ? 'rgba(255,255,255,0.9)'
+                      : i === currentIndex
+                      ? '#FFFFFF'
+                      : 'rgba(255,255,255,0.3)',
+                    width: i === currentIndex ? 22 : 7,
+                  },
+                ]}
+              />
+            ))}
+          </View>
+        )}
 
         {/* Progress bar */}
         <View style={styles.quizProgressTrack}>
@@ -988,23 +1059,123 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
         </View>
       </LinearGradient>
 
+      {/* ── BILINGUAL VIEW SWITCHER (Always reachable without scrolling) ── */}
+      {isBilingual && (
+        <View style={[styles.langSwitcherBar, { backgroundColor: colors.card, borderBottomColor: colors.border }]}>
+          {[
+            { key: primaryLang, label: primaryMeta.name },
+            { key: secondaryLang, label: secondaryMeta.name },
+            { key: 'both', label: 'Both' },
+          ].map((tab) => {
+            const active = activeLangView === tab.key;
+            return (
+              <Pressable
+                key={tab.key}
+                style={[
+                  styles.langSwitcherTab,
+                  {
+                    backgroundColor: active ? '#C85C3E' : colors.muted,
+                    borderColor: active ? '#C85C3E' : colors.border,
+                  },
+                ]}
+                onPress={() => {
+                  Haptics.selectionAsync();
+                  setLangViewMode(tab.key);
+                }}
+              >
+                <Text
+                  style={[
+                    styles.langSwitcherTabText,
+                    { color: active ? '#FFFFFF' : colors.mutedForeground },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {tab.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+
       <ScrollView
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={[styles.quizScroll, { paddingBottom: 200 }]}
+        contentContainerStyle={[
+          styles.quizScroll,
+          isMobile && isBilingual && styles.quizScrollCompact,
+          { paddingBottom: (isMobile ? 160 : 200) + insets.bottom },
+        ]}
       >
         {/* Question card */}
-        <View style={[styles.questionCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-          <View style={styles.questionCardTop}>
-            <LinearGradient colors={['#C85C3E', '#C85C3E']} style={styles.qNumBadge}>
-              <Text style={styles.qNumBadgeText}>Q {currentIndex + 1}</Text>
+        <View
+          style={[
+            styles.questionCard,
+            isMobile && isBilingual && styles.questionCardCompact,
+            { backgroundColor: colors.card, borderColor: colors.border },
+          ]}
+        >
+          <View style={[styles.questionCardTop, isMobile && isBilingual && { marginBottom: 8 }]}>
+            <LinearGradient colors={['#C85C3E', '#C85C3E']} style={[styles.qNumBadge, isMobile && isBilingual && { paddingHorizontal: 10, paddingVertical: 3 }]}>
+              <Text style={[styles.qNumBadgeText, isMobile && isBilingual && { fontSize: 11 }]}>Q {currentIndex + 1}</Text>
             </LinearGradient>
-            <View style={[styles.mcqPill, { backgroundColor: colors.muted }]}>
-              <Text style={[styles.mcqPillText, { color: colors.mutedForeground }]}>MCQ</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              {isBilingual && (
+                <View style={[styles.mcqPill, { backgroundColor: '#F6DFD2' }]}>
+                  <Text style={[styles.mcqPillText, { color: '#C85C3E', fontWeight: '700' }]}>
+                    {showBothLangs ? `${primaryMeta.short} + ${secondaryMeta.short}` : getLangDisplay(activeLangView).name}
+                  </Text>
+                </View>
+              )}
+              <View style={[styles.mcqPill, { backgroundColor: colors.muted }]}>
+                <Text style={[styles.mcqPillText, { color: colors.mutedForeground }]}>MCQ</Text>
+              </View>
             </View>
           </View>
-          <MathText text={q.question} style={[styles.questionText, { color: colors.text }]} />
+
+          {showBothLangs && hasSecondaryQuestion && secondaryContent ? (
+            isMobile ? (
+              <View style={styles.bilingualStack}>
+                <View style={styles.bilingualBlock}>
+                  <Text style={styles.langMiniTag}>{primaryMeta.name}</Text>
+                  <MathText
+                    text={primaryContent.question}
+                    style={[styles.questionTextCompact, { color: colors.text }]}
+                  />
+                </View>
+                <View style={[styles.bilingualDividerH, { backgroundColor: colors.border }]} />
+                <View style={styles.bilingualBlock}>
+                  <Text style={[styles.langMiniTag, { color: '#6B7280' }]}>{secondaryMeta.name}</Text>
+                  <MathText
+                    text={secondaryContent.question}
+                    style={[styles.questionTextSecondaryCompact, { color: colors.text }]}
+                  />
+                </View>
+              </View>
+            ) : (
+              <View style={styles.bilingualRow}>
+                <View style={styles.bilingualCol}>
+                  <Text style={styles.langMiniTag}>{primaryMeta.name}</Text>
+                  <MathText text={primaryContent.question} style={[styles.questionText, { color: colors.text }]} />
+                </View>
+                <View style={[styles.bilingualDividerV, { backgroundColor: colors.border }]} />
+                <View style={styles.bilingualCol}>
+                  <Text style={[styles.langMiniTag, { color: '#6B7280' }]}>{secondaryMeta.name}</Text>
+                  <MathText text={secondaryContent.question} style={[styles.questionText, { color: colors.text }]} />
+                </View>
+              </View>
+            )
+          ) : (
+            <MathText
+              text={primaryContent.question}
+              style={[
+                isMobile && isBilingual ? styles.questionTextCompact : styles.questionText,
+                { color: colors.text },
+              ]}
+            />
+          )}
+
           {chapterName && (
-            <Text style={[styles.questionMeta, { color: colors.mutedForeground }]}>
+            <Text style={[styles.questionMeta, isMobile && isBilingual && { marginTop: 6 }, { color: colors.mutedForeground }]}>
               {chapterName.split('|||')[0] || chapterName}
             </Text>
           )}
@@ -1018,38 +1189,83 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
         />
 
         {/* Options */}
-        <View style={styles.optionsWrap}>
-          {(q.options ?? []).map((opt, oi) => {
+        <View style={[styles.optionsWrap, isMobile && isBilingual && { gap: 8 }]}>
+          {(q.options ?? []).map((canonicalOpt, oi) => {
             const label = OPTION_LABELS[oi] ?? String(oi + 1);
-            const isSelected = userAns === opt;
+            const isSelected = userAns === canonicalOpt;
+            const pOpt = primaryContent.options[oi] ?? canonicalOpt;
+            const sOpt = secondaryContent?.options[oi] ?? '';
+            const hasSecondaryOpt = Boolean(showBothLangs && sOpt && sOpt.trim() !== pOpt.trim());
 
             return (
               <Pressable
                 key={oi}
                 style={[
                   styles.option,
+                  isMobile && isBilingual && styles.optionCompact,
                   {
                     backgroundColor: isSelected ? '#F6DFD2' : colors.card,
                     borderColor: isSelected ? '#C85C3E' : colors.border,
                     borderWidth: isSelected ? 2 : 1,
                   },
                 ]}
-                onPress={() => setAnswer(opt)}
+                onPress={() => setAnswer(canonicalOpt)}
               >
                 {isSelected ? (
-                  <LinearGradient colors={['#C85C3E', '#C85C3E']} style={styles.optionLetter}>
-                    <Text style={[styles.optionLetterText, { color: '#FFFFFF' }]}>{label}</Text>
+                  <LinearGradient
+                    colors={['#C85C3E', '#C85C3E']}
+                    style={[styles.optionLetter, isMobile && isBilingual && styles.optionLetterCompact]}
+                  >
+                    <Text style={[styles.optionLetterText, isMobile && isBilingual && { fontSize: 12 }, { color: '#FFFFFF' }]}>{label}</Text>
                   </LinearGradient>
                 ) : (
-                  <View style={[styles.optionLetter, { backgroundColor: colors.muted }]}>
-                    <Text style={[styles.optionLetterText, { color: colors.mutedForeground }]}>{label}</Text>
+                  <View style={[styles.optionLetter, isMobile && isBilingual && styles.optionLetterCompact, { backgroundColor: colors.muted }]}>
+                    <Text style={[styles.optionLetterText, isMobile && isBilingual && { fontSize: 12 }, { color: colors.mutedForeground }]}>{label}</Text>
                   </View>
                 )}
-                <MathText
-                  text={opt}
-                  style={[styles.optionText, { color: colors.text, fontWeight: isSelected ? '700' : '400' }]}
-                />
-                {isSelected && <Ionicons name="checkmark-circle" size={20} color="#C85C3E" />}
+
+                {hasSecondaryOpt ? (
+                  isMobile ? (
+                    <View style={styles.optionBilingualStack}>
+                      <MathText
+                        text={pOpt}
+                        style={[
+                          styles.optionTextCompact,
+                          { color: colors.text, fontWeight: isSelected ? '700' : '500' },
+                        ]}
+                      />
+                      <MathText
+                        text={sOpt}
+                        style={[
+                          styles.optionTextSecondaryCompact,
+                          { color: colors.mutedForeground, fontWeight: isSelected ? '600' : '400' },
+                        ]}
+                      />
+                    </View>
+                  ) : (
+                    <View style={styles.optionBilingualRow}>
+                      <MathText
+                        text={pOpt}
+                        style={[styles.optionText, { color: colors.text, fontWeight: isSelected ? '700' : '400' }]}
+                      />
+                      <View style={[styles.optionDividerV, { backgroundColor: colors.border }]} />
+                      <MathText
+                        text={sOpt}
+                        style={[styles.optionText, { color: colors.text, fontWeight: isSelected ? '700' : '400' }]}
+                      />
+                    </View>
+                  )
+                ) : (
+                  <MathText
+                    text={pOpt}
+                    style={[
+                      isMobile && isBilingual ? styles.optionTextCompact : styles.optionText,
+                      { color: colors.text, fontWeight: isSelected ? '700' : '400' },
+                    ]}
+                  />
+                )}
+
+                {isSelected && <Ionicons name="checkmark-circle" size={isMobile && isBilingual ? 18 : 20} color="#C85C3E" />}
               </Pressable>
             );
           })}
@@ -1331,6 +1547,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16, paddingBottom: 14,
     overflow: 'hidden', gap: 10,
   },
+  quizHeaderCompact: {
+    paddingHorizontal: 14, paddingBottom: 10, gap: 6,
+  },
   quizHeaderBlob1: {
     position: 'absolute', width: 180, height: 180, borderRadius: 90,
     backgroundColor: 'rgba(255,255,255,0.07)', top: -50, right: -40,
@@ -1364,8 +1583,21 @@ const styles = StyleSheet.create({
     height: 3, borderRadius: 2, backgroundColor: '#FFFFFF',
   },
 
+  /* ── Bilingual Switcher ── */
+  langSwitcherBar: {
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+    paddingHorizontal: 12, paddingVertical: 8,
+    borderBottomWidth: 1,
+  },
+  langSwitcherTab: {
+    flex: 1, paddingVertical: 6, paddingHorizontal: 10,
+    borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center',
+  },
+  langSwitcherTabText: { fontSize: 12, fontWeight: '700' },
+
   /* ── Quiz scroll ── */
   quizScroll: { padding: 16, gap: 12 },
+  quizScrollCompact: { padding: 10, gap: 8 },
 
   /* ── Question card ── */
   questionCard: {
@@ -1373,13 +1605,25 @@ const styles = StyleSheet.create({
     shadowColor: '#C85C3E', shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.06, shadowRadius: 16, elevation: 3,
   },
+  questionCardCompact: {
+    borderRadius: 16, padding: 12,
+  },
   questionCardTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
   qNumBadge: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 20 },
   qNumBadgeText: { fontSize: 12, fontWeight: '800', color: '#FFFFFF' },
   mcqPill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 },
   mcqPillText: { fontSize: 11, fontWeight: '600' },
   questionText: { fontSize: 16, lineHeight: 26, fontWeight: '500' },
+  questionTextCompact: { fontSize: 14, lineHeight: 21, fontWeight: '600' },
+  questionTextSecondaryCompact: { fontSize: 13, lineHeight: 19, fontWeight: '400' },
   questionMeta: { fontSize: 11, marginTop: 10 },
+  bilingualStack: { gap: 7 },
+  bilingualBlock: { gap: 2 },
+  bilingualDividerH: { height: 1, width: '100%' },
+  bilingualRow: { flexDirection: 'row', alignItems: 'stretch', gap: 14 },
+  bilingualCol: { flex: 1, gap: 4 },
+  bilingualDividerV: { width: 1, alignSelf: 'stretch' },
+  langMiniTag: { fontSize: 10, fontWeight: '800', color: '#C85C3E', textTransform: 'uppercase', letterSpacing: 0.4 },
 
   /* ── Options ── */
   optionsWrap: { gap: 10 },
@@ -1389,12 +1633,23 @@ const styles = StyleSheet.create({
     shadowColor: '#000', shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.03, shadowRadius: 4, elevation: 1,
   },
+  optionCompact: {
+    padding: 10, borderRadius: 14, gap: 9,
+  },
   optionLetter: {
     width: 36, height: 36, borderRadius: 12,
     alignItems: 'center', justifyContent: 'center', flexShrink: 0,
   },
+  optionLetterCompact: {
+    width: 28, height: 28, borderRadius: 9,
+  },
   optionLetterText: { fontSize: 14, fontWeight: '800' },
   optionText: { flex: 1, fontSize: 15, lineHeight: 21 },
+  optionTextCompact: { fontSize: 13.5, lineHeight: 19 },
+  optionTextSecondaryCompact: { fontSize: 12, lineHeight: 17 },
+  optionBilingualStack: { flex: 1, gap: 3 },
+  optionBilingualRow: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  optionDividerV: { width: 1, alignSelf: 'stretch' },
   skipHint: { alignItems: 'center', paddingVertical: 8 },
   skipHintText: { fontSize: 13 },
 
