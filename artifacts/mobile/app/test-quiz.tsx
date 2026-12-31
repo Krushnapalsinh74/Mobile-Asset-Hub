@@ -1,5 +1,5 @@
 import { useApp } from '@/context/AppContext';
-import type { MistakeQuestion, SavedQuestion } from '@/context/AppContext';
+import type { MistakeQuestion, SavedQuestion, TestQuestionSnapshot } from '@/context/AppContext';
 import DiagramView from '@/components/DiagramView';
 import MathText from '@/components/MathText';
 import { useColors } from '@/hooks/useColors';
@@ -319,9 +319,10 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
     const currentAnswers = answersRef.current;
     let correct = 0;
     const mistakes: MistakeQuestion[] = [];
-    questions.forEach((q, i) => {
+    const questionSnapshots: TestQuestionSnapshot[] = questions.map((q, i) => {
       const userAns = currentAnswers[i];
-      if (userAns && isAnswerCorrect(q, userAns)) {
+      const ok = Boolean(userAns && isAnswerCorrect(q, userAns));
+      if (ok) {
         correct++;
       } else {
         mistakes.push({
@@ -337,6 +338,17 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
           timestamp: Date.now(),
         });
       }
+      return {
+        question: q.question,
+        options: q.options,
+        answer: q.answer,
+        userAnswer: userAns,
+        isCorrect: ok,
+        solution: q.solution,
+        explanation: q.explanation,
+        tip: q.tip,
+        translations: q.translations,
+      };
     });
     setScore(correct);
 
@@ -359,19 +371,24 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
     } catch {}
 
     addTestResult({
+      id: `test-${Date.now()}`,
+      subjectId,
       subjectName: subjectName ?? '',
+      chapterId,
       chapterName,
       mode: 'mcq',
+      langs: quizLangs,
       score: correct,
       total: questions.length,
       percentage: pct,
       timestamp: Date.now(),
+      questions: questionSnapshots,
     }).catch(() => {});
 
     setSubmitted(true);
     setSubmitting(false);
     // answersRef intentionally not in deps — use ref to avoid timer restart on every answer
-  }, [submitting, submitted, questions, studentName, boardId, boardName, standardId, standardName, subjectName, chapterName, addTestResult, recordMistakes]);
+  }, [submitting, submitted, questions, studentName, boardId, boardName, standardId, standardName, subjectId, subjectName, chapterId, chapterName, quizLangs, addTestResult, recordMistakes]);
 
   // Countdown timer — stable dep on doSubmit (no longer changes per answer)
   useEffect(() => {

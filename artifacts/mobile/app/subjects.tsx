@@ -1,4 +1,4 @@
-import { useApp, type ChatSession, type LastStudied, type SavedQuestion, type SubjectProgress, type TestResult } from '@/context/AppContext';
+import { useApp, type ChatSession, type DownloadedPdfRecord, type LastStudied, type SavedQuestion, type SubjectProgress, type TestResult } from '@/context/AppContext';
 import { BottomTabBar, BOTTOM_TAB_INNER_HEIGHT } from '@/components/BottomTabBar';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
@@ -31,6 +31,7 @@ export default function SubjectsScreen() {
     lastStudied,
     subjectProgress,
     testHistory,
+    pdfHistory,
     chatHistory,
     savedQuestions,
     mistakeQuestions,
@@ -92,6 +93,7 @@ export default function SubjectsScreen() {
         lastStudied={lastStudied}
         subjectProgress={subjectProgress}
         testHistory={testHistory}
+        pdfHistory={pdfHistory}
         chatHistory={chatHistory}
         savedQuestions={savedQuestions}
         mistakeQuestions={mistakeQuestions}
@@ -482,6 +484,7 @@ function DesktopHome({
   lastStudied,
   subjectProgress,
   testHistory,
+  pdfHistory = [],
   chatHistory,
   savedQuestions,
   aiStatus,
@@ -496,6 +499,7 @@ function DesktopHome({
   lastStudied: LastStudied | null;
   subjectProgress: Record<string, SubjectProgress>;
   testHistory: TestResult[];
+  pdfHistory?: DownloadedPdfRecord[];
   chatHistory: ChatSession[];
   savedQuestions: SavedQuestion[];
   mistakeQuestions?: import("@/context/AppContext").MistakeQuestion[];
@@ -550,6 +554,17 @@ function DesktopHome({
       background: '#FEF3C7',
       route: '/history' as const,
     })),
+    ...pdfHistory.map((pdf) => ({
+      id: `pdf-${pdf.id}`,
+      title: 'PDF downloaded',
+      detail: `${pdf.title}${pdf.chapterName ? ` · ${pdf.chapterName}` : ''}`,
+      score: `${pdf.questionCount} Qs`,
+      timestamp: pdf.timestamp,
+      icon: 'document-text-outline' as const,
+      color: '#2563EB',
+      background: '#EFF6FF',
+      route: '/history' as const,
+    })),
     ...savedQuestions.map((question) => ({
       id: `saved-${question.id}`,
       title: 'Question bookmarked',
@@ -585,6 +600,7 @@ function DesktopHome({
   const activeDaysThisWeek = new Set<number>();
   const allEvents = [
     ...testHistory.map((t) => t.timestamp),
+    ...pdfHistory.map((p) => p.timestamp),
     ...chatHistory.map((c) => c.timestamp),
     ...savedQuestions.map((s) => s.savedAt),
   ];

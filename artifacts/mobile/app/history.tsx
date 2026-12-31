@@ -1,12 +1,20 @@
 import { BottomTabBar, BOTTOM_TAB_INNER_HEIGHT } from '@/components/BottomTabBar';
 import { DesktopHeaderNav } from '@/components/DesktopHeaderNav';
-import { useApp, type TestResult } from '@/context/AppContext';
+import MathText from '@/components/MathText';
+import {
+  useApp,
+  type DownloadedPdfRecord,
+  type TestResult,
+} from '@/context/AppContext';
 import { saveQuestions } from '@/store/questionStore';
+import { printPdfRecord } from '@/utils/pdfExport';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
+import { useState } from 'react';
 import {
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -39,11 +47,38 @@ function getScoreColors(percent: number) {
   return { bg: '#FEF2F2', text: '#DC2626', badgeBg: '#FEE2E2' };
 }
 
+const OPTION_LABELS = ['A', 'B', 'C', 'D', 'E'];
+
+function formatAnswerModeLabel(mode?: string) {
+  switch (mode) {
+    case 'key_end': return 'Answer Key';
+    case 'solutions_end': return 'With Solutions';
+    case 'inline': return 'Inline Answers';
+    default: return 'Questions Only';
+  }
+}
+
+function getCorrectIdx(options?: string[], answer?: string): number {
+  if (!options?.length || !answer) return -1;
+  const trimmed = answer.trim();
+  const letterMatch = trimmed.match(/^[(\[]?([A-Ea-e])[)\].:\s]?$/);
+  if (letterMatch) {
+    const idx = letterMatch[1]!.toUpperCase().charCodeAt(0) - 65;
+    if (idx >= 0 && idx < options.length) return idx;
+  }
+  const normalized = trimmed.toLowerCase();
+  return options.findIndex((o) => o.trim().toLowerCase() === normalized);
+}
+
 export default function HistoryScreen() {
-  const { testHistory, mistakeQuestions } = useApp();
+  const { testHistory, pdfHistory, mistakeQuestions } = useApp();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const isDesktop = Platform.OS === 'web' && width >= 860;
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'exams' | 'pdfs'>('all');
+  const [selectedExam, setSelectedExam] = useState<TestResult | null>(null);
+  const [selectedPdf, setSelectedPdf] = useState<DownloadedPdfRecord | null>(null);
+  const [reviewLangIdx, setReviewLangIdx] = useState<number>(0);
 
   const topPad = insets.top + (Platform.OS === 'web' ? 20 : 0);
   const tabBarHeight = isDesktop ? 24 : BOTTOM_TAB_INNER_HEIGHT + insets.bottom + (Platform.OS === 'web' ? 12 : 0);
@@ -104,6 +139,235 @@ export default function HistoryScreen() {
   };
 
   const hasHistory = Array.isArray(testHistory) && testHistory.length > 0;
+  const hasPdfHistory = Array.isArray(pdfHistory) && pdfHistory.length > 0;
+  const hasAnyActivity = hasHistory || hasPdfHistory;
+
+  const handleRetakeExamQuestions = (exam: TestResult) => {
+    if (!exam.questions?.length) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    const sid = saveQuestions(
+      exam.questions.map((q) => ({
+        question: q.question,
+        options: q.options ?? [],
+        answer: q.answer ?? '',
+        solution: q.solution,
+        explanation: q.explanation,
+        tip: q.tip,
+        translations: q.translations,
+      })) as any
+    );
+    setSelectedExam(null);
+    router.push({
+      pathname: '/test-quiz',
+      params: {
+        sessionId: sid,
+        subjectId: exam.subjectId ?? '',
+        subjectName: exam.subjectName || 'Practice Test',
+        chapterId: exam.chapterId ?? '',
+        chapterName: exam.chapterName ?? '',
+        langs: exam.langs?.join(',') || undefined,
+      },
+    });
+  };
+
+  const handleQuizFromPdf = (pdf: DownloadedPdfRecord) => {
+    if (!pdf.questions?.length) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    const sid = saveQuestions(
+      pdf.questions.map((q) => ({
+        question: q.question,
+        options: q.options ?? [],
+        answer: q.answer ?? '',
+        solution: q.solution,
+        explanation: q.explanation,
+      })) as any
+    );
+    setSelectedPdf(null);
+    router.push({
+      pathname: '/test-quiz',
+      params: {
+        sessionId: sid,
+        subjectId: pdf.subjectId ?? '',
+        subjectName: pdf.subjectName || 'PDF Practice Quiz',
+        chapterName: pdf.chapterName ?? pdf.title,
+      },
+    });
+  };
+
+  const renderFilterTabs = () => (
+    <View style={styles.filterTabsRow}>
+      {[
+        { key: 'all' as const, label: `All (${testHistory.length + pdfHistory.length})` },
+        { key: 'exams' as const, label: `Exams (${testHistory.length})` },
+        { key: 'pdfs' as const, label: `PDFs (${pdfHistory.length})` },
+      ].map((tab) => {
+        const active = historyFilter === tab.key;
+        return (
+          <Pressable
+            key={tab.key}
+            style={[styles.filterTabBtn, active && styles.filterTabBtnActive]}
+            onPress={() => {
+              Haptics.selectionAsync();
+              setHistoryFilter(tab.key);
+            }}
+          >
+            <Text style={[styles.filterTabText, active && styles.filterTabTextActive]}>
+              {tab.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+
+  const renderExamCard = (item: TestResult, idx: number) => {
+    const pct =
+      typeof item.percentage === 'number'
+        ? Math.round(item.percentage)
+        : item.total > 0
+        ? Math.round((item.score / item.total) * 100)
+        : 0;
+    const scoreTheme = getScoreColors(pct);
+    const qCount = item.questions?.length ?? 0;
+
+    return (
+      <View key={`exam-${item.timestamp || idx}-${idx}`} style={styles.testCard}>
+        <View style={styles.testCardTop}>
+          <View style={styles.subjectIconBadge}>
+            <Ionicons name="trophy" size={20} color="#C85C3E" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.subjectName}>
+              {item.subjectName || 'Practice Test'}
+            </Text>
+            {item.chapterName ? (
+              <Text style={styles.chapterName} numberOfLines={1}>
+                {item.chapterName}
+              </Text>
+            ) : null}
+          </View>
+          <View style={[styles.scoreBadge, { backgroundColor: scoreTheme.bg }]}>
+            <Text style={[styles.scoreText, { color: scoreTheme.text }]}>
+              {item.score}/{item.total}
+            </Text>
+            <Text style={[styles.scorePercentText, { color: scoreTheme.text }]}>
+              ({pct}%)
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.testCardFooter}>
+          <View style={styles.metaRow}>
+            <Ionicons name="time-outline" size={13} color="#9C8E85" />
+            <Text style={styles.dateText}>{formatDate(item.timestamp)}</Text>
+            <Text style={styles.modeTag}>· {item.mode?.toUpperCase() || 'QUIZ'}</Text>
+          </View>
+          <View style={styles.cardActionGroup}>
+            {qCount > 0 && (
+              <Pressable
+                style={styles.viewQuestionsBtn}
+                onPress={() => {
+                  Haptics.selectionAsync();
+                  setReviewLangIdx(0);
+                  setSelectedExam(item);
+                }}
+              >
+                <Ionicons name="list-outline" size={13} color="#1D4ED8" />
+                <Text style={styles.viewQuestionsBtnText}>View Questions ({qCount})</Text>
+              </Pressable>
+            )}
+            <Pressable
+              style={styles.retakeBtn}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                router.push({
+                  pathname: '/test-config',
+                  params: {
+                    subjectName: item.subjectName,
+                    chapterName: item.chapterName,
+                  },
+                });
+              }}
+            >
+              <Text style={styles.retakeBtnText}>Practice</Text>
+              <Ionicons name="chevron-forward" size={13} color="#C85C3E" />
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    );
+  };
+
+  const renderPdfCard = (pdf: DownloadedPdfRecord, idx: number) => (
+    <View key={`pdf-${pdf.id || pdf.timestamp}-${idx}`} style={styles.testCard}>
+      <View style={styles.testCardTop}>
+        <View style={[styles.subjectIconBadge, { backgroundColor: '#EFF6FF' }]}>
+          <Ionicons name="document-text" size={20} color="#2563EB" />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.subjectName} numberOfLines={1}>
+            {pdf.title || `${pdf.subjectName} PDF`}
+          </Text>
+          <Text style={styles.chapterName} numberOfLines={1}>
+            {pdf.subjectName}{pdf.chapterName ? ` · ${pdf.chapterName}` : ''}
+          </Text>
+        </View>
+        <View style={[styles.scoreBadge, { backgroundColor: '#EFF6FF' }]}>
+          <Text style={[styles.scoreText, { color: '#1D4ED8' }]}>
+            {pdf.questionCount} Qs
+          </Text>
+          <Text style={[styles.scorePercentText, { color: '#2563EB' }]}>
+            {pdf.columnLayout === 'double' ? '2 Col' : '1 Col'}
+          </Text>
+        </View>
+      </View>
+
+      <View style={styles.pdfTagsRow}>
+        <View style={styles.pdfTagPill}>
+          <Text style={styles.pdfTagText}>
+            {pdf.audienceMode === 'student' ? 'Student Study' : 'Exam Paper'}
+          </Text>
+        </View>
+        <View style={styles.pdfTagPill}>
+          <Text style={styles.pdfTagText}>{formatAnswerModeLabel(pdf.answerKeyMode)}</Text>
+        </View>
+        {pdf.language ? (
+          <View style={styles.pdfTagPill}>
+            <Text style={styles.pdfTagText}>{pdf.language.toUpperCase()}</Text>
+          </View>
+        ) : null}
+      </View>
+
+      <View style={styles.testCardFooter}>
+        <View style={styles.metaRow}>
+          <Ionicons name="download-outline" size={13} color="#2563EB" />
+          <Text style={styles.dateText}>{formatDate(pdf.timestamp)}</Text>
+        </View>
+        <View style={styles.cardActionGroup}>
+          <Pressable
+            style={styles.viewQuestionsBtn}
+            onPress={() => {
+              Haptics.selectionAsync();
+              setSelectedPdf(pdf);
+            }}
+          >
+            <Ionicons name="eye-outline" size={13} color="#1D4ED8" />
+            <Text style={styles.viewQuestionsBtnText}>Questions ({pdf.questions.length})</Text>
+          </Pressable>
+          <Pressable
+            style={styles.redownloadPdfBtn}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              printPdfRecord(pdf).catch(() => {});
+            }}
+          >
+            <Ionicons name="print-outline" size={13} color="#047857" />
+            <Text style={styles.redownloadPdfBtnText}>Download</Text>
+          </Pressable>
+        </View>
+      </View>
+    </View>
+  );
 
   return (
     <View style={styles.root}>
@@ -197,32 +461,32 @@ export default function HistoryScreen() {
             </View>
 
             {/* Mobile KPI Summary Strip */}
-            {hasHistory && (
+            {hasAnyActivity && (
               <View style={styles.mobileKpiRow}>
                 <View style={styles.mobileKpiBox}>
                   <Text style={styles.mobileKpiVal}>{testHistory.length}</Text>
-                  <Text style={styles.mobileKpiLbl}>Tests Taken</Text>
+                  <Text style={styles.mobileKpiLbl}>Exams</Text>
+                </View>
+                <View style={styles.mobileKpiBox}>
+                  <Text style={[styles.mobileKpiVal, { color: '#2563EB' }]}>{pdfHistory.length}</Text>
+                  <Text style={styles.mobileKpiLbl}>PDFs</Text>
                 </View>
                 <View style={styles.mobileKpiBox}>
                   <Text style={[styles.mobileKpiVal, { color: '#059669' }]}>
-                    {Math.round(
-                      testHistory.reduce((acc, t) => acc + (t.percentage || (t.total ? (t.score / t.total) * 100 : 0)), 0) /
-                        testHistory.length
-                    )}%
+                    {testHistory.length > 0
+                      ? Math.round(
+                          testHistory.reduce((acc, t) => acc + (t.percentage || (t.total ? (t.score / t.total) * 100 : 0)), 0) /
+                            testHistory.length
+                        )
+                      : 0}%
                   </Text>
-                  <Text style={styles.mobileKpiLbl}>Avg Accuracy</Text>
+                  <Text style={styles.mobileKpiLbl}>Accuracy</Text>
                 </View>
                 {mistakeQuestions.length > 0 ? (
-                  <>
-                    <Pressable style={[styles.mobileKpiBox, styles.mobileKpiBoxMistake]} onPress={handleDrillAllMistakes}>
-                      <Text style={[styles.mobileKpiVal, { color: '#DC2626' }]}>{mistakeQuestions.length}</Text>
-                      <Text style={[styles.mobileKpiLbl, { color: '#DC2626' }]}>Mistakes</Text>
-                    </Pressable>
-                    <Pressable style={[styles.mobileKpiBox, styles.mobileKpiBoxAi]} onPress={handleDiagnoseMistakesWithAi}>
-                      <Ionicons name="sparkles" size={16} color="#7C3AED" />
-                      <Text style={[styles.mobileKpiLbl, { color: '#7C3AED', fontWeight: '700' }]}>AI Tutor</Text>
-                    </Pressable>
-                  </>
+                  <Pressable style={[styles.mobileKpiBox, styles.mobileKpiBoxMistake]} onPress={handleDrillAllMistakes}>
+                    <Text style={[styles.mobileKpiVal, { color: '#DC2626' }]}>{mistakeQuestions.length}</Text>
+                    <Text style={[styles.mobileKpiLbl, { color: '#DC2626' }]}>Mistakes</Text>
+                  </Pressable>
                 ) : (
                   <View style={styles.mobileKpiBox}>
                     <Text style={[styles.mobileKpiVal, { color: '#C85C3E' }]}>0</Text>
@@ -238,75 +502,37 @@ export default function HistoryScreen() {
         <View style={[styles.container, isDesktop && styles.containerDesktop]}>
           {isDesktop ? (
             <View style={styles.desktopBentoRow}>
-              {/* Left Column: Test Cards List */}
+              {/* Left Column: Test Cards & Downloaded PDFs List */}
               <View style={styles.desktopBentoMain}>
                 <View style={styles.listSectionHeader}>
-                  <Text style={styles.sectionHeading}>Completed Assessments ({testHistory.length})</Text>
+                  <Text style={styles.sectionHeading}>
+                    Study History ({testHistory.length} Exams · {pdfHistory.length} PDFs)
+                  </Text>
                 </View>
 
-                {hasHistory ? (
+                {renderFilterTabs()}
+
+                {hasAnyActivity ? (
                   <View style={styles.historyList}>
-                    {testHistory.map((item: TestResult, idx: number) => {
-                      const pct =
-                        typeof item.percentage === 'number'
-                          ? Math.round(item.percentage)
-                          : item.total > 0
-                          ? Math.round((item.score / item.total) * 100)
-                          : 0;
-                      const scoreTheme = getScoreColors(pct);
-
-                      return (
-                        <View key={`${item.timestamp || idx}-${idx}`} style={styles.testCard}>
-                          <View style={styles.testCardTop}>
-                            <View style={styles.subjectIconBadge}>
-                              <Ionicons name="trophy" size={20} color="#C85C3E" />
-                            </View>
-                            <View style={{ flex: 1 }}>
-                              <Text style={styles.subjectName}>
-                                {item.subjectName || 'Practice Test'}
-                              </Text>
-                              {item.chapterName ? (
-                                <Text style={styles.chapterName} numberOfLines={1}>
-                                  {item.chapterName}
-                                </Text>
-                              ) : null}
-                            </View>
-                            <View style={[styles.scoreBadge, { backgroundColor: scoreTheme.bg }]}>
-                              <Text style={[styles.scoreText, { color: scoreTheme.text }]}>
-                                {item.score}/{item.total}
-                              </Text>
-                              <Text style={[styles.scorePercentText, { color: scoreTheme.text }]}>
-                                ({pct}%)
-                              </Text>
-                            </View>
-                          </View>
-
-                          <View style={styles.testCardFooter}>
-                            <View style={styles.metaRow}>
-                              <Ionicons name="time-outline" size={13} color="#9C8E85" />
-                              <Text style={styles.dateText}>{formatDate(item.timestamp)}</Text>
-                              <Text style={styles.modeTag}>· {item.mode?.toUpperCase() || 'QUIZ'}</Text>
-                            </View>
-                            <Pressable
-                              style={styles.retakeBtn}
-                              onPress={() => {
-                                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                                router.push({
-                                  pathname: '/test-config',
-                                  params: {
-                                    subjectName: item.subjectName,
-                                    chapterName: item.chapterName,
-                                  },
-                                });
-                              }}
-                            >
-                              <Text style={styles.retakeBtnText}>Practice Again</Text>
-                              <Ionicons name="chevron-forward" size={13} color="#C85C3E" />
-                            </Pressable>
-                          </View>
-                        </View>
-                      );
-                    })}
+                    {historyFilter !== 'pdfs' && hasHistory && (
+                      <>
+                        {historyFilter === 'all' && <Text style={styles.subGroupHeading}>Attended Exams ({testHistory.length})</Text>}
+                        {testHistory.map((item, idx) => renderExamCard(item, idx))}
+                      </>
+                    )}
+                    {historyFilter !== 'exams' && hasPdfHistory && (
+                      <>
+                        {historyFilter === 'all' && <Text style={[styles.subGroupHeading, hasHistory && { marginTop: 10 }]}>Downloaded PDFs ({pdfHistory.length})</Text>}
+                        {pdfHistory.map((pdf, idx) => renderPdfCard(pdf, idx))}
+                      </>
+                    )}
+                    {((historyFilter === 'exams' && !hasHistory) || (historyFilter === 'pdfs' && !hasPdfHistory)) && (
+                      <View style={styles.emptyFilterCard}>
+                        <Text style={styles.emptyFilterText}>
+                          {historyFilter === 'exams' ? 'No attended exams yet.' : 'No downloaded PDFs recorded yet.'}
+                        </Text>
+                      </View>
+                    )}
                   </View>
                 ) : (
                   <View style={styles.emptyContainer}>
@@ -439,74 +665,34 @@ export default function HistoryScreen() {
             </View>
           ) : (
             <>
-              {/* Test Cards List */}
-              {hasHistory ? (
+              {renderFilterTabs()}
+
+              {/* Test Cards & Downloaded PDFs List */}
+              {hasAnyActivity ? (
                 <View style={styles.historyList}>
-                  <View style={styles.listSectionHeader}>
-                    <Text style={styles.sectionHeading}>Completed Assessments ({testHistory.length})</Text>
-                  </View>
-
-                  {testHistory.map((item: TestResult, idx: number) => {
-                    const pct =
-                      typeof item.percentage === 'number'
-                        ? Math.round(item.percentage)
-                        : item.total > 0
-                        ? Math.round((item.score / item.total) * 100)
-                        : 0;
-                    const scoreTheme = getScoreColors(pct);
-
-                    return (
-                      <View key={`${item.timestamp || idx}-${idx}`} style={styles.testCard}>
-                        <View style={styles.testCardTop}>
-                          <View style={styles.subjectIconBadge}>
-                            <Ionicons name="trophy" size={20} color="#C85C3E" />
-                          </View>
-                          <View style={{ flex: 1 }}>
-                            <Text style={styles.subjectName}>
-                              {item.subjectName || 'Practice Test'}
-                            </Text>
-                            {item.chapterName ? (
-                              <Text style={styles.chapterName} numberOfLines={1}>
-                                {item.chapterName}
-                              </Text>
-                            ) : null}
-                          </View>
-                          <View style={[styles.scoreBadge, { backgroundColor: scoreTheme.bg }]}>
-                            <Text style={[styles.scoreText, { color: scoreTheme.text }]}>
-                              {item.score}/{item.total}
-                            </Text>
-                            <Text style={[styles.scorePercentText, { color: scoreTheme.text }]}>
-                              ({pct}%)
-                            </Text>
-                          </View>
-                        </View>
-
-                        <View style={styles.testCardFooter}>
-                          <View style={styles.metaRow}>
-                            <Ionicons name="time-outline" size={13} color="#9C8E85" />
-                            <Text style={styles.dateText}>{formatDate(item.timestamp)}</Text>
-                            <Text style={styles.modeTag}>· {item.mode?.toUpperCase() || 'QUIZ'}</Text>
-                          </View>
-                          <Pressable
-                            style={styles.retakeBtn}
-                            onPress={() => {
-                              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                              router.push({
-                                pathname: '/test-config',
-                                params: {
-                                  subjectName: item.subjectName,
-                                  chapterName: item.chapterName,
-                                },
-                              });
-                            }}
-                          >
-                            <Text style={styles.retakeBtnText}>Practice Again</Text>
-                            <Ionicons name="chevron-forward" size={13} color="#C85C3E" />
-                          </Pressable>
-                        </View>
+                  {historyFilter !== 'pdfs' && hasHistory && (
+                    <>
+                      <View style={styles.listSectionHeader}>
+                        <Text style={styles.sectionHeading}>Attended Exams ({testHistory.length})</Text>
                       </View>
-                    );
-                  })}
+                      {testHistory.map((item, idx) => renderExamCard(item, idx))}
+                    </>
+                  )}
+                  {historyFilter !== 'exams' && hasPdfHistory && (
+                    <>
+                      <View style={[styles.listSectionHeader, hasHistory && { marginTop: 10 }]}>
+                        <Text style={styles.sectionHeading}>Downloaded PDFs ({pdfHistory.length})</Text>
+                      </View>
+                      {pdfHistory.map((pdf, idx) => renderPdfCard(pdf, idx))}
+                    </>
+                  )}
+                  {((historyFilter === 'exams' && !hasHistory) || (historyFilter === 'pdfs' && !hasPdfHistory)) && (
+                    <View style={styles.emptyFilterCard}>
+                      <Text style={styles.emptyFilterText}>
+                        {historyFilter === 'exams' ? 'No attended exams yet.' : 'No downloaded PDFs recorded yet.'}
+                      </Text>
+                    </View>
+                  )}
                 </View>
               ) : (
                 /* ── EMPTY STATE ── */
@@ -535,6 +721,206 @@ export default function HistoryScreen() {
 
       {/* Floating Bottom Tab Bar ONLY on mobile screens */}
       {!isDesktop && <BottomTabBar activeTab="history" />}
+
+      {/* ── EXAM QUESTIONS REVIEW MODAL ── */}
+      <Modal
+        visible={Boolean(selectedExam)}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setSelectedExam(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.reviewModalCard}>
+            <View style={styles.reviewModalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.reviewModalTitle} numberOfLines={1}>
+                  {selectedExam?.subjectName || 'Exam Review'}
+                </Text>
+                <Text style={styles.reviewModalSub} numberOfLines={1}>
+                  {selectedExam?.chapterName ? `${selectedExam.chapterName} · ` : ''}
+                  Score: {selectedExam?.score}/{selectedExam?.total} ({selectedExam?.percentage ?? 0}%)
+                </Text>
+              </View>
+              {selectedExam?.questions?.length ? (
+                <Pressable
+                  style={styles.modalPrimaryActionBtn}
+                  onPress={() => handleRetakeExamQuestions(selectedExam)}
+                >
+                  <Ionicons name="refresh" size={14} color="#FFF" />
+                  <Text style={styles.modalPrimaryActionText}>Retake</Text>
+                </Pressable>
+              ) : null}
+              <Pressable style={styles.modalCloseBtn} onPress={() => setSelectedExam(null)}>
+                <Ionicons name="close" size={20} color="#3D2D27" />
+              </Pressable>
+            </View>
+
+            {selectedExam?.langs && selectedExam.langs.length > 1 && (
+              <View style={styles.modalLangBar}>
+                {selectedExam.langs.map((code, lIdx) => (
+                  <Pressable
+                    key={code}
+                    style={[styles.modalLangPill, reviewLangIdx === lIdx && styles.modalLangPillActive]}
+                    onPress={() => setReviewLangIdx(lIdx)}
+                  >
+                    <Text style={[styles.modalLangPillText, reviewLangIdx === lIdx && styles.modalLangPillTextActive]}>
+                      {code.toUpperCase()}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            )}
+
+            <ScrollView contentContainerStyle={styles.reviewModalList} showsVerticalScrollIndicator>
+              {(selectedExam?.questions ?? []).map((q, qi) => {
+                const langCode = selectedExam?.langs?.[reviewLangIdx];
+                const tr = langCode ? q.translations?.[langCode] : undefined;
+                const qText = tr?.question || q.question;
+                const opts = tr?.options && q.options && tr.options.length === q.options.length
+                  ? tr.options
+                  : (q.options ?? []);
+                const correctIdx = getCorrectIdx(q.options, q.answer);
+                const userAns = q.userAnswer;
+                const isSkipped = !userAns;
+                const isCorrect = Boolean(q.isCorrect);
+
+                return (
+                  <View key={qi} style={styles.reviewQItem}>
+                    <View style={styles.reviewQTopRow}>
+                      <View style={[styles.reviewQBadge, { backgroundColor: isCorrect ? '#D1FAE5' : isSkipped ? '#FEF3C7' : '#FEE2E2' }]}>
+                        <Text style={[styles.reviewQBadgeText, { color: isCorrect ? '#059669' : isSkipped ? '#D97706' : '#DC2626' }]}>
+                          Q{qi + 1} · {isCorrect ? 'Correct' : isSkipped ? 'Skipped' : 'Wrong'}
+                        </Text>
+                      </View>
+                    </View>
+                    <MathText text={qText} style={styles.reviewQPrompt} />
+                    <View style={styles.reviewOptsWrap}>
+                      {opts.map((optText, oi) => {
+                        const canonicalOpt = q.options?.[oi] ?? optText;
+                        const isRightOpt = oi === correctIdx;
+                        const isPicked = userAns === canonicalOpt;
+                        const isWrongPick = isPicked && !isRightOpt;
+                        return (
+                          <View
+                            key={oi}
+                            style={[
+                              styles.reviewOptRow,
+                              isRightOpt && styles.reviewOptRowCorrect,
+                              isWrongPick && styles.reviewOptRowWrong,
+                            ]}
+                          >
+                            <Text style={styles.reviewOptLabel}>{OPTION_LABELS[oi] ?? oi + 1}.</Text>
+                            <MathText text={optText} style={styles.reviewOptText} />
+                            {isRightOpt && <Ionicons name="checkmark-circle" size={16} color="#059669" />}
+                            {isWrongPick && <Ionicons name="close-circle" size={16} color="#DC2626" />}
+                          </View>
+                        );
+                      })}
+                    </View>
+                    {(tr?.explanation || tr?.solution || q.explanation || q.solution) ? (
+                      <View style={styles.reviewSolutionBox}>
+                        <Text style={styles.reviewSolutionLabel}>Explanation</Text>
+                        <MathText
+                          text={(tr?.explanation || tr?.solution || q.explanation || q.solution)!}
+                          style={styles.reviewSolutionText}
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ── DOWNLOADED PDF QUESTIONS MODAL ── */}
+      <Modal
+        visible={Boolean(selectedPdf)}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setSelectedPdf(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.reviewModalCard}>
+            <View style={styles.reviewModalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.reviewModalTitle} numberOfLines={1}>
+                  {selectedPdf?.title || 'Downloaded PDF'}
+                </Text>
+                <Text style={styles.reviewModalSub} numberOfLines={1}>
+                  {selectedPdf?.subjectName} · {selectedPdf?.questionCount} Questions · {formatDate(selectedPdf?.timestamp || 0)}
+                </Text>
+              </View>
+              {selectedPdf && (
+                <>
+                  <Pressable
+                    style={[styles.modalPrimaryActionBtn, { backgroundColor: '#059669' }]}
+                    onPress={() => printPdfRecord(selectedPdf).catch(() => {})}
+                  >
+                    <Ionicons name="print-outline" size={14} color="#FFF" />
+                    <Text style={styles.modalPrimaryActionText}>PDF</Text>
+                  </Pressable>
+                  <Pressable
+                    style={styles.modalPrimaryActionBtn}
+                    onPress={() => handleQuizFromPdf(selectedPdf)}
+                  >
+                    <Ionicons name="play" size={13} color="#FFF" />
+                    <Text style={styles.modalPrimaryActionText}>Quiz</Text>
+                  </Pressable>
+                </>
+              )}
+              <Pressable style={styles.modalCloseBtn} onPress={() => setSelectedPdf(null)}>
+                <Ionicons name="close" size={20} color="#3D2D27" />
+              </Pressable>
+            </View>
+
+            <ScrollView contentContainerStyle={styles.reviewModalList} showsVerticalScrollIndicator>
+              {(selectedPdf?.questions ?? []).map((q, qi) => {
+                const correctIdx = getCorrectIdx(q.options, q.answer);
+                return (
+                  <View key={qi} style={styles.reviewQItem}>
+                    <View style={styles.reviewQTopRow}>
+                      <View style={[styles.reviewQBadge, { backgroundColor: '#EFF6FF' }]}>
+                        <Text style={[styles.reviewQBadgeText, { color: '#1D4ED8' }]}>
+                          Q{qi + 1}{q.marks ? ` · ${q.marks}m` : ''}
+                        </Text>
+                      </View>
+                      {q.chapterName ? (
+                        <Text style={styles.reviewQMeta} numberOfLines={1}>{q.chapterName}</Text>
+                      ) : null}
+                    </View>
+                    <MathText text={q.question} style={styles.reviewQPrompt} />
+                    {!!q.options?.length && (
+                      <View style={styles.reviewOptsWrap}>
+                        {q.options.map((optText, oi) => {
+                          const isRightOpt = oi === correctIdx;
+                          return (
+                            <View
+                              key={oi}
+                              style={[styles.reviewOptRow, isRightOpt && styles.reviewOptRowCorrect]}
+                            >
+                              <Text style={styles.reviewOptLabel}>{OPTION_LABELS[oi] ?? oi + 1}.</Text>
+                              <MathText text={optText} style={styles.reviewOptText} />
+                              {isRightOpt && <Ionicons name="checkmark-circle" size={16} color="#059669" />}
+                            </View>
+                          );
+                        })}
+                      </View>
+                    )}
+                    {(q.explanation || q.solution) ? (
+                      <View style={styles.reviewSolutionBox}>
+                        <Text style={styles.reviewSolutionLabel}>Solution</Text>
+                        <MathText text={(q.explanation || q.solution)!} style={styles.reviewSolutionText} />
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -1017,6 +1403,285 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '800',
     color: '#C85C3E',
+  },
+  filterTabsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 14,
+  },
+  filterTabBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: '#F3ECE4',
+    borderWidth: 1,
+    borderColor: '#E8DFD5',
+    ...(Platform.OS === 'web' ? { cursor: 'pointer' as any } : {}),
+  },
+  filterTabBtnActive: {
+    backgroundColor: '#C85C3E',
+    borderColor: '#C85C3E',
+  },
+  filterTabText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#76645B',
+  },
+  filterTabTextActive: {
+    color: '#FFFFFF',
+  },
+  subGroupHeading: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#76645B',
+    marginBottom: 4,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  emptyFilterCard: {
+    padding: 24,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#E8DFD5',
+    backgroundColor: '#FFFDF9',
+    alignItems: 'center',
+  },
+  emptyFilterText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#8B786D',
+  },
+  cardActionGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  viewQuestionsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    ...(Platform.OS === 'web' ? { cursor: 'pointer' as any } : {}),
+  },
+  viewQuestionsBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#1D4ED8',
+  },
+  redownloadPdfBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    ...(Platform.OS === 'web' ? { cursor: 'pointer' as any } : {}),
+  },
+  redownloadPdfBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#047857',
+  },
+  pdfTagsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 10,
+  },
+  pdfTagPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    backgroundColor: '#F3ECE4',
+  },
+  pdfTagText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#6E5B52',
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(20, 14, 10, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16,
+  },
+  reviewModalCard: {
+    width: '100%',
+    maxWidth: 760,
+    maxHeight: '90%',
+    backgroundColor: '#FFFDF9',
+    borderRadius: 20,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: '#E8DFD5',
+  },
+  reviewModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    backgroundColor: '#FAF5EF',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E8DFD5',
+  },
+  reviewModalTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#3D2D27',
+  },
+  reviewModalSub: {
+    fontSize: 12,
+    color: '#76645B',
+    marginTop: 2,
+  },
+  modalPrimaryActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#C85C3E',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  modalPrimaryActionText: {
+    color: '#FFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  modalCloseBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#EFE6DC',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalLangBar: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 18,
+    paddingVertical: 8,
+    backgroundColor: '#FFFDF9',
+    borderBottomWidth: 1,
+    borderBottomColor: '#F3ECE4',
+  },
+  modalLangPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 9,
+    backgroundColor: '#F3ECE4',
+  },
+  modalLangPillActive: {
+    backgroundColor: '#C85C3E',
+  },
+  modalLangPillText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#76645B',
+  },
+  modalLangPillTextActive: {
+    color: '#FFFFFF',
+  },
+  reviewModalList: {
+    padding: 16,
+    gap: 12,
+  },
+  reviewQItem: {
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#E8DFD5',
+    backgroundColor: '#FFFFFF',
+    gap: 10,
+  },
+  reviewQTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  reviewQBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  reviewQBadgeText: {
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  reviewQMeta: {
+    fontSize: 11,
+    color: '#8B786D',
+    maxWidth: 180,
+  },
+  reviewQPrompt: {
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '600',
+    color: '#3D2D27',
+  },
+  reviewOptsWrap: {
+    gap: 6,
+  },
+  reviewOptRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#EAE2D8',
+    backgroundColor: '#FAF8F5',
+  },
+  reviewOptRowCorrect: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#6EE7B7',
+  },
+  reviewOptRowWrong: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FCA5A5',
+  },
+  reviewOptLabel: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#6E5B52',
+  },
+  reviewOptText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18,
+    color: '#3D2D27',
+  },
+  reviewSolutionBox: {
+    backgroundColor: '#FFF9F4',
+    borderLeftWidth: 3,
+    borderLeftColor: '#C85C3E',
+    padding: 10,
+    borderRadius: 8,
+    gap: 4,
+  },
+  reviewSolutionLabel: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#C85C3E',
+    textTransform: 'uppercase',
+  },
+  reviewSolutionText: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: '#4B3E37',
   },
 
   /* EMPTY STATE */

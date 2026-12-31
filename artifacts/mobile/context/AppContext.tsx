@@ -31,14 +31,62 @@ export interface SubjectProgress {
   total: number;
 }
 
+export interface TestQuestionSnapshot {
+  question: string;
+  options?: string[];
+  answer?: string;
+  userAnswer?: string;
+  isCorrect?: boolean;
+  solution?: string;
+  explanation?: string;
+  tip?: string;
+  translations?: Record<string, {
+    question?: string;
+    options?: string[];
+    explanation?: string;
+    solution?: string;
+  }>;
+}
+
 export interface TestResult {
+  id?: string;
+  subjectId?: string;
   subjectName: string;
+  chapterId?: string;
   chapterName?: string;
   mode: string;
+  langs?: string[];
   score: number;
   total: number;
   percentage: number | null;
   timestamp: number;
+  questions?: TestQuestionSnapshot[];
+}
+
+export interface PdfQuestionSnapshot {
+  question: string;
+  options?: string[];
+  answer?: string;
+  solution?: string;
+  explanation?: string;
+  marks?: number;
+  chapterName?: string;
+}
+
+export interface DownloadedPdfRecord {
+  id: string;
+  title: string;
+  subjectId?: string;
+  subjectName: string;
+  chapterName?: string;
+  audienceMode?: 'student' | 'teacher';
+  language?: string;
+  questionCount: number;
+  totalMarks?: number;
+  answerKeyMode?: 'none' | 'key_end' | 'solutions_end' | 'inline';
+  columnLayout?: 'single' | 'double';
+  timestamp: number;
+  questions: PdfQuestionSnapshot[];
 }
 
 export interface ChatMessage {
@@ -98,6 +146,7 @@ interface AppState {
   lastStudied: LastStudied | null;
   subjectProgress: Record<string, SubjectProgress>;
   testHistory: TestResult[];
+  pdfHistory: DownloadedPdfRecord[];
   chatHistory: ChatSession[];
   savedQuestions: SavedQuestion[];
   mistakeQuestions: MistakeQuestion[];
@@ -136,6 +185,7 @@ interface AppContextValue extends AppState {
   setSubjectTotal: (subjectId: string, total: number) => Promise<void>;
   incrementExplored: (subjectId: string) => Promise<void>;
   addTestResult: (result: TestResult) => Promise<void>;
+  addPdfDownload: (record: DownloadedPdfRecord) => Promise<void>;
   addChatSession: (session: ChatSession) => Promise<void>;
   deleteChatSession: (idOrTimestamp: string | number) => Promise<void>;
   saveQuestion: (q: SavedQuestion) => Promise<void>;
@@ -169,6 +219,7 @@ const KEYS = {
   lastStudied: '@edu:lastStudied',
   subjectProgress: '@edu:subjectProgress',
   testHistory: '@edu:testHistory',
+  pdfHistory: '@edu:pdfHistory',
   chatHistory: '@edu:chatHistory',
   savedQuestions: '@edu:savedQuestions',
   mistakeQuestions: '@edu:mistakeQuestions',
@@ -218,6 +269,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       lastStudied: getInitialSync(KEYS.lastStudied, null),
       subjectProgress: getInitialSync(KEYS.subjectProgress, {}),
       testHistory: getInitialSync(KEYS.testHistory, []),
+      pdfHistory: getInitialSync(KEYS.pdfHistory, []),
       chatHistory: getInitialSync(KEYS.chatHistory, []),
       savedQuestions: getInitialSync(KEYS.savedQuestions, []),
       mistakeQuestions: getInitialSync(KEYS.mistakeQuestions, []),
@@ -305,6 +357,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         lastStudied: parse(map[KEYS.lastStudied], prev.lastStudied),
         subjectProgress: parse(map[KEYS.subjectProgress], prev.subjectProgress),
         testHistory: parse(map[KEYS.testHistory], prev.testHistory),
+        pdfHistory: parse(map[KEYS.pdfHistory], prev.pdfHistory),
         chatHistory: parse(map[KEYS.chatHistory], prev.chatHistory),
         savedQuestions: parse(map[KEYS.savedQuestions], prev.savedQuestions),
         mistakeQuestions: parse(map[KEYS.mistakeQuestions], prev.mistakeQuestions),
@@ -558,8 +611,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const addTestResult = async (result: TestResult) => {
     setState(s => {
       const next = [result, ...s.testHistory].slice(0, 50);
-      AsyncStorage.setItem(KEYS.testHistory, JSON.stringify(next));
+      try {
+        AsyncStorage.setItem(KEYS.testHistory, JSON.stringify(next)).catch(() => {
+          const compact = next.map((item, idx) => (idx >= 15 ? { ...item, questions: undefined } : item));
+          AsyncStorage.setItem(KEYS.testHistory, JSON.stringify(compact)).catch(() => { });
+        });
+      } catch { }
       return { ...s, testHistory: next };
+    });
+  };
+
+  const addPdfDownload = async (record: DownloadedPdfRecord) => {
+    setState(s => {
+      const next = [record, ...s.pdfHistory].slice(0, 25);
+      try {
+        AsyncStorage.setItem(KEYS.pdfHistory, JSON.stringify(next)).catch(() => {
+          const trimmed = next.slice(0, 12);
+          AsyncStorage.setItem(KEYS.pdfHistory, JSON.stringify(trimmed)).catch(() => { });
+        });
+      } catch { }
+      return { ...s, pdfHistory: next };
     });
   };
 
@@ -691,7 +762,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setState({
       studentName: null, studentEmail: null, boardId: null, boardName: null,
       standardId: null, standardName: null, preferredLanguages: [], lastStudied: null, subjectProgress: {},
-      testHistory: [], chatHistory: [], savedQuestions: [], mistakeQuestions: [],
+      testHistory: [], pdfHistory: [], chatHistory: [], savedQuestions: [], mistakeQuestions: [],
       isLoaded: true, plans: state.plans, activePlanId: null, unlockedSubjects: [],
     });
   };
@@ -699,7 +770,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   return (
     <AppContext.Provider value={{
       ...state, setStudent, applyLoginSession, setBoard, setStandard, setBoardAndStandard, setPreferredLanguages, clearBoardAndStandard, setLastStudied,
-      setSubjectTotal, incrementExplored, addTestResult, addChatSession,
+      setSubjectTotal, incrementExplored, addTestResult, addPdfDownload, addChatSession,
       deleteChatSession,
       saveQuestion, unsaveQuestion, recordMistakes, removeMistake, clearMistakes,
       clearAll, isPremium, setActivePlan,

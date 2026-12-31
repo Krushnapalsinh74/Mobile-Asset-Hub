@@ -3,6 +3,7 @@ import { eduApi, getId, normalizeYunoraQuestion } from '@/services/api';
 import type { Chapter, Question, Subject, Topic } from '@/services/api';
 import { getAllowedLanguages } from '@/services/translate';
 import { renderLatexToHtml } from '@/utils/latex';
+import { printHtmlOnWeb } from '@/utils/pdfExport';
 import { loadQuestions, saveQuestions } from '@/store/questionStore';
 import { KNOWLEDGE_PARK_LOGO_DATA_URL } from '@/constants/branding';
 import { Ionicons } from '@expo/vector-icons';
@@ -164,75 +165,6 @@ function getQuestionSourceLabel(question: PaperQuestion): string {
   return question._key.startsWith('generated:') || question._key.startsWith('direct_')
     ? '✨ AI Generated'
     : '🏛️ Question Bank';
-}
-
-function printHtmlOnWeb(html: string) {
-  if (typeof window === 'undefined') return;
-
-  // Dedicated blank popup: prints ONLY the paper and never the UI form or navigation
-  const printWindow = window.open('', '_blank', 'width=950,height=900');
-  if (printWindow) {
-    printWindow.document.open();
-    printWindow.document.write(html);
-    printWindow.document.close();
-    printWindow.focus();
-    setTimeout(() => {
-      try {
-        printWindow.print();
-      } catch (e) {
-        console.warn('Popup print trigger warning:', e);
-      }
-    }, 600);
-    return;
-  }
-
-  // Fallback: print via hidden iframe if popup was blocked
-  const oldFrame = document.getElementById('__question_paper_print_frame__');
-  if (oldFrame && oldFrame.parentNode) {
-    oldFrame.parentNode.removeChild(oldFrame);
-  }
-
-  const iframe = document.createElement('iframe');
-  iframe.id = '__question_paper_print_frame__';
-  iframe.style.position = 'fixed';
-  iframe.style.right = '0';
-  iframe.style.bottom = '0';
-  iframe.style.width = '210mm';
-  iframe.style.height = '297mm';
-  iframe.style.border = 'none';
-  iframe.style.opacity = '0.01';
-  iframe.style.pointerEvents = 'none';
-  iframe.style.zIndex = '-99999';
-
-  document.body.appendChild(iframe);
-
-  const frameDoc = iframe.contentWindow?.document;
-  if (frameDoc) {
-    frameDoc.open();
-    frameDoc.write(html);
-    frameDoc.close();
-    let hasTriggered = false;
-    const triggerPrint = () => {
-      if (hasTriggered) return;
-      hasTriggered = true;
-      try {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
-      } catch (e) {
-        console.warn('Iframe print error:', e);
-      } finally {
-        setTimeout(() => {
-          if (document.body.contains(iframe)) {
-            document.body.removeChild(iframe);
-          }
-        }, 60000);
-      }
-    };
-    if (iframe.contentWindow) {
-      iframe.contentWindow.onload = () => setTimeout(triggerPrint, 350);
-    }
-    setTimeout(triggerPrint, 700);
-  }
 }
 
 function formatDurationLabel(raw: string): string {
@@ -649,7 +581,10 @@ export default function QuestionsPdfScreen() {
       ).join(', ') || 'Subject',
     [rawSubjectName],
   );
-  const { boardId, standardId, boardName, standardName, preferredLanguages } = useApp();
+  const {
+    boardId, standardId, boardName, standardName, preferredLanguages,
+    studentName, addPdfDownload, savedQuestions, mistakeQuestions,
+  } = useApp();
   const availableLanguages = useMemo(
     () => getAllowedLanguages(preferredLanguages),
     [preferredLanguages],
@@ -657,6 +592,7 @@ export default function QuestionsPdfScreen() {
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
   const isWideScreen = windowWidth >= 1000;
+  const [audienceMode, setAudienceMode] = useState<'student' | 'teacher'>('student');
   const [mode, setMode] = useState<BuildMode>('chapter');
   const [selectedLanguage, setSelectedLanguage] = useState<string>(() =>
     paramLang && availableLanguages.some((l) => l.code === paramLang)
@@ -2430,33 +2366,58 @@ export default function QuestionsPdfScreen() {
     );
   };
 
+  function loadStudentCollection(kind: 'saved' | 'mistakes') {
+    const sourceItems = kind === 'saved' ? savedQuestions : mistakeQuestions;
+    if (!sourceItems.length) return;
+    const mapped: PaperQuestion[] = sourceItems.map((item, idx) => ({
+      id: item.id,
+      question: item.question,
+      options: item.options ?? [],
+      answer: item.answer ?? '',
+      solution: item.solution,
+      explanation: item.explanation,
+      tip: 'tip' in item ? item.tip : undefined,
+      _key: `direct_collection_${kind}_${idx}`,
+      _subjectId: subjectId,
+      _subjectName: item.subjectName || subjectName,
+      _chapterKey: `${item.chapterName || kind}_0`,
+      _chapterName: item.chapterName || (kind === 'saved' ? 'Saved Questions' : 'Mistake Notebook'),
+    }));
+    setGeneratedPool(mapped);
+    setQuestionSource('generated');
+    setEnableSections(false);
+    setPaperTitle(kind === 'saved' ? `${subjectName} Saved Revision Sheet` : `${subjectName} Mistake Revision Sheet`);
+    setAnswerKeyMode('inline');
+  }
+
   function getGeneratedHtml(): string {
+    const isStudent = audienceMode === 'student';
     return makeQuestionSheetHtml({
       subject: paperSubject.trim() || subjectName,
-      title: paperTitle.trim() || `${subjectName} Examination`,
-      academicSession,
-      instructions: instructions.trim(),
-      institution,
-      institutionNameSize,
-      institutionLogo,
+      title: paperTitle.trim() || `${subjectName} ${isStudent ? 'Study Sheet' : 'Examination'}`,
+      academicSession: isStudent ? '' : academicSession,
+      instructions: isStudent ? '' : instructions.trim(),
+      institution: isStudent ? (studentName ? `Student: ${studentName}` : 'Knowledge Park Study Sheet') : institution,
+      institutionNameSize: isStudent ? 12 : institutionNameSize,
+      institutionLogo: isStudent ? '' : institutionLogo,
       logoSize,
       logoPosition,
-      showStudentFields,
-      examName,
+      showStudentFields: isStudent ? false : showStudentFields,
+      examName: isStudent ? (answerKeyMode === 'inline' ? 'Revision Notes' : 'Self-Practice Sheet') : examName,
       grade,
-      duration,
-      watermark,
+      duration: isStudent ? '' : duration,
+      watermark: isStudent ? '' : watermark,
       watermarkContent,
       watermarkPattern,
       watermarkSize,
       watermarkOpacity,
-      watermarkLogo,
-      footer,
+      watermarkLogo: isStudent ? '' : watermarkLogo,
+      footer: isStudent ? 'Knowledge Park Student Study PDF' : footer,
       footerRight,
       pageSize,
       columnLayout,
       showPageNumbers,
-      showAnswerLines,
+      showAnswerLines: isStudent ? false : showAnswerLines,
       questions: paperQuestions.map((question) => ({
         ...question,
         _editedText: editedQuestionByKey[question._key] ?? question.question,
@@ -2464,7 +2425,7 @@ export default function QuestionsPdfScreen() {
         _editedAnswer: editedAnswerByKey[question._key] ?? question.answer,
         _editedExplanation: editedExplanationByKey[question._key] ?? question.explanation ?? question.solution,
       })),
-      sections: sectionsActive ? customSections.map((section) => ({
+      sections: !isStudent && sectionsActive ? customSections.map((section) => ({
         ...section,
         questions: section.questions.map((question) => ({
           ...question,
@@ -2483,6 +2444,32 @@ export default function QuestionsPdfScreen() {
     if (!paperQuestions.length) return;
     try {
       const html = getGeneratedHtml();
+      const chapterSummary = Array.from(
+        new Set(paperQuestions.map((q) => q._chapterName).filter(Boolean))
+      ).slice(0, 3).join(', ');
+      addPdfDownload({
+        id: `pdf-${Date.now()}`,
+        title: paperTitle.trim() || `${subjectName} ${audienceMode === 'student' ? 'Study Sheet' : 'Practice Paper'}`,
+        subjectId,
+        subjectName: paperSubject.trim() || subjectName,
+        chapterName: chapterSummary || undefined,
+        audienceMode,
+        language: selectedLanguage,
+        questionCount: paperQuestions.length,
+        totalMarks,
+        answerKeyMode,
+        columnLayout,
+        timestamp: Date.now(),
+        questions: paperQuestions.map((q) => ({
+          question: editedQuestionByKey[q._key] ?? getQuestionPrompt(q),
+          options: editedOptionsByKey[q._key] ?? getQuestionOptions(q),
+          answer: editedAnswerByKey[q._key] ?? getQuestionAnswer(q),
+          solution: q.solution,
+          explanation: editedExplanationByKey[q._key] ?? getQuestionExplanation(q),
+          marks: getMarks(q),
+          chapterName: q._chapterName,
+        })),
+      }).catch(() => {});
 
       if (Platform.OS === 'web') {
         printHtmlOnWeb(html);
@@ -2561,40 +2548,44 @@ export default function QuestionsPdfScreen() {
             <Ionicons name="arrow-back" size={20} color="#3D2D27" />
           </Pressable>
           <View style={styles.headerCopy}>
-            <Text style={styles.title} numberOfLines={1}>Question Paper Builder</Text>
+            <Text style={styles.title} numberOfLines={1}>
+              {audienceMode === 'student' ? 'Student Study PDF' : 'Question Paper Builder'}
+            </Text>
             <Text style={styles.subtitle} numberOfLines={2}>
-              {subjectName} · {paperQuestions.length} selected · {totalMarks} marks
+              {subjectName} · {paperQuestions.length} selected{audienceMode === 'teacher' ? ` · ${totalMarks} marks` : ''}
             </Text>
           </View>
         </View>
         <View style={[styles.headerActionsRow, isCompactMobile && styles.headerActionsRowMobile]}>
-          <Pressable
-            style={[styles.headerSlideButton, !canExport && styles.headerPreviewButtonDisabled]}
-            onPress={() => {
-              if (!paperQuestions.length) return;
-              const resolvedQuestions = paperQuestions.map((q) => ({
-                ...q,
-                question: editedQuestionByKey[q._key] ?? q.question,
-                options: editedOptionsByKey[q._key] ?? q.options,
-                answer: editedAnswerByKey[q._key] ?? q.answer,
-                explanation: editedExplanationByKey[q._key] ?? q.explanation ?? q.solution,
-              }));
-              const slideSessionId = saveQuestions(resolvedQuestions as any);
-              router.push({
-                pathname: '/classroom-slides' as any,
-                params: {
-                  sessionId: slideSessionId,
-                  title: paperTitle.trim() || `${paperSubject} Exam Paper`,
-                  subject: paperSubject.trim() || subjectName,
-                },
-              });
-            }}
-            disabled={!canExport}
-            accessibilityLabel="Launch Smartboard slide deck"
-          >
-            <Ionicons name="tv-outline" size={15} color={canExport ? '#7653A4' : '#A8988C'} />
-            <Text style={[styles.headerSlideButtonText, !canExport && styles.headerPreviewButtonTextDisabled]}>Slides</Text>
-          </Pressable>
+          {audienceMode === 'teacher' && (
+            <Pressable
+              style={[styles.headerSlideButton, !canExport && styles.headerPreviewButtonDisabled]}
+              onPress={() => {
+                if (!paperQuestions.length) return;
+                const resolvedQuestions = paperQuestions.map((q) => ({
+                  ...q,
+                  question: editedQuestionByKey[q._key] ?? q.question,
+                  options: editedOptionsByKey[q._key] ?? q.options,
+                  answer: editedAnswerByKey[q._key] ?? q.answer,
+                  explanation: editedExplanationByKey[q._key] ?? q.explanation ?? q.solution,
+                }));
+                const slideSessionId = saveQuestions(resolvedQuestions as any);
+                router.push({
+                  pathname: '/classroom-slides' as any,
+                  params: {
+                    sessionId: slideSessionId,
+                    title: paperTitle.trim() || `${paperSubject} Exam Paper`,
+                    subject: paperSubject.trim() || subjectName,
+                  },
+                });
+              }}
+              disabled={!canExport}
+              accessibilityLabel="Launch Smartboard slide deck"
+            >
+              <Ionicons name="tv-outline" size={15} color={canExport ? '#7653A4' : '#A8988C'} />
+              <Text style={[styles.headerSlideButtonText, !canExport && styles.headerPreviewButtonTextDisabled]}>Slides</Text>
+            </Pressable>
+          )}
           {Platform.OS === 'web' && (
             <Pressable
               style={[styles.headerPreviewButton, !canExport && styles.headerPreviewButtonDisabled]}
@@ -2653,6 +2644,74 @@ export default function QuestionsPdfScreen() {
             showsVerticalScrollIndicator={isWideScreen}
             keyboardShouldPersistTaps="handled"
           >
+              {/* Audience Mode Switcher: Student Study PDF vs Teacher Exam Paper */}
+              <View style={styles.audienceCard}>
+                <View style={styles.audiencePillRow}>
+                  <Pressable
+                    style={[styles.audiencePill, audienceMode === 'student' && styles.audiencePillActive]}
+                    onPress={() => {
+                      setAudienceMode('student');
+                      setEnableSections(false);
+                      if (answerKeyMode === 'none') setAnswerKeyMode('solutions_end');
+                    }}
+                  >
+                    <Ionicons name="school-outline" size={16} color={audienceMode === 'student' ? '#FFF' : '#76645B'} />
+                    <Text style={[styles.audiencePillText, audienceMode === 'student' && styles.audiencePillTextActive]}>
+                      Student Study PDF
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.audiencePill, audienceMode === 'teacher' && styles.audiencePillActive]}
+                    onPress={() => setAudienceMode('teacher')}
+                  >
+                    <Ionicons name="briefcase-outline" size={16} color={audienceMode === 'teacher' ? '#FFF' : '#76645B'} />
+                    <Text style={[styles.audiencePillText, audienceMode === 'teacher' && styles.audiencePillTextActive]}>
+                      Teacher Exam Paper
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {audienceMode === 'student' && (
+                  <View style={styles.studentQuickBar}>
+                    <Text style={styles.studentQuickLabel}>Quick Student Presets:</Text>
+                    <View style={styles.chipRow}>
+                      <Pressable
+                        style={[styles.subsectionChip, answerKeyMode === 'key_end' && styles.subsectionChipActive]}
+                        onPress={() => { setAnswerKeyMode('key_end'); setColumnLayout('double'); }}
+                      >
+                        <Text style={[styles.subsectionChipText, answerKeyMode === 'key_end' && styles.subsectionChipTextActive]}>
+                          Practice + Answer Key
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        style={[styles.subsectionChip, answerKeyMode === 'inline' && styles.subsectionChipActive]}
+                        onPress={() => { setAnswerKeyMode('inline'); setColumnLayout('single'); }}
+                      >
+                        <Text style={[styles.subsectionChipText, answerKeyMode === 'inline' && styles.subsectionChipTextActive]}>
+                          Revision Notes (With Solutions)
+                        </Text>
+                      </Pressable>
+                      {savedQuestions.length > 0 && (
+                        <Pressable
+                          style={styles.subsectionChip}
+                          onPress={() => loadStudentCollection('saved')}
+                        >
+                          <Text style={styles.subsectionChipText}>My Saved ({savedQuestions.length})</Text>
+                        </Pressable>
+                      )}
+                      {mistakeQuestions.length > 0 && (
+                        <Pressable
+                          style={styles.subsectionChip}
+                          onPress={() => loadStudentCollection('mistakes')}
+                        >
+                          <Text style={styles.subsectionChipText}>My Mistakes ({mistakeQuestions.length})</Text>
+                        </Pressable>
+                      )}
+                    </View>
+                  </View>
+                )}
+              </View>
+
               {/* Card 1: Question Pool & Chapter Selection */}
               <View style={styles.controlCard}>
                 <View style={styles.cardHeaderRow}>
@@ -3459,8 +3518,8 @@ export default function QuestionsPdfScreen() {
                   </View>
                 )}
 
-                {/* Toggle Sections & Subsections for By Chapter / Difficulty / Random modes */}
-                {mode !== 'custom' && (
+                {/* Toggle Sections & Subsections (Teacher mode only) */}
+                {audienceMode === 'teacher' && mode !== 'custom' && (
                   <View style={[styles.switchRow, { marginTop: 14 }]}>
                     <View style={styles.switchCopy}>
                       <Text style={styles.switchTitle}>Organize into Sections &amp; Subsections</Text>
@@ -3475,8 +3534,8 @@ export default function QuestionsPdfScreen() {
                   </View>
                 )}
 
-                {/* Paper Sections & Subsections Editor (Available in Custom AND when enabled in By Chapter / Difficulty / Random) */}
-                {sectionsActive && (
+                {/* Paper Sections & Subsections Editor (Available in Teacher mode) */}
+                {audienceMode === 'teacher' && sectionsActive && (
                   <View style={{ marginTop: 16 }}>
                     <View style={styles.sectionHeader}>
                       <View style={{ flex: 1 }}>
@@ -3683,7 +3742,19 @@ export default function QuestionsPdfScreen() {
                 {generationError ? <Text style={styles.errorText}>{generationError}</Text> : null}
               </View>
 
-              {/* Card 2: Paper Header & Branding Details */}
+              {/* Card 2: Student Sheet Header (Student Mode) OR Full Paper Header & Branding (Teacher Mode) */}
+              {audienceMode === 'student' ? (
+                <View style={styles.controlCard}>
+                  <View style={styles.cardHeaderRow}>
+                    <Ionicons name="document-text-outline" size={18} color="#C85C3E" />
+                    <Text style={styles.sectionTitle}>2. Study Sheet Details</Text>
+                  </View>
+                  <Text style={styles.fieldLabel}>Sheet Title</Text>
+                  <TextInput style={styles.textField} value={paperTitle} onChangeText={setPaperTitle} placeholder="e.g. Chapter Revision Notes" />
+                  <Text style={styles.fieldLabel}>Subject Name</Text>
+                  <TextInput style={styles.textField} value={paperSubject} onChangeText={setPaperSubject} placeholder={subjectName} />
+                </View>
+              ) : (
               <View style={styles.controlCard}>
                 <View style={styles.cardHeaderRow}>
                   <Ionicons name="school" size={18} color="#C85C3E" />
@@ -4031,6 +4102,7 @@ export default function QuestionsPdfScreen() {
                   </View>
                 </View>
               </View>
+              )}
 
               {/* Card 3: Answer Key & Layout Mode */}
               <View style={styles.controlCard}>
@@ -4211,6 +4283,7 @@ export default function QuestionsPdfScreen() {
           >
             <View style={[styles.paperSheetCard, isCompactMobile && styles.paperSheetCardMobile]}>
                 {(() => {
+                  if (audienceMode === 'student') return null;
                   const activeText = watermarkContent === 'logo' ? '' : watermark.trim().toUpperCase();
                   const activeLogo = watermarkContent === 'text' ? '' : (watermarkLogo || institutionLogo);
                   if (!activeText && !activeLogo) return null;
@@ -4309,7 +4382,22 @@ export default function QuestionsPdfScreen() {
                   );
                 })()}
 
-                {/* Official Examination Header */}
+                {/* Paper / Study Header */}
+                {audienceMode === 'student' ? (
+                  <View style={[styles.sheetHeaderCard, { alignItems: 'center', paddingBottom: 10, borderBottomWidth: 1.5, borderBottomColor: '#111', marginBottom: 12 }]}>
+                    {studentName ? (
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: '#4B5563', textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                        STUDENT: {studentName}
+                      </Text>
+                    ) : null}
+                    <Text style={[styles.sheetTitle, isCompactMobile && { fontSize: 15 }]}>
+                      {(paperTitle.trim() || `${paperSubject} Study Sheet`).toUpperCase()}
+                    </Text>
+                    <Text style={[styles.sheetSubject, isCompactMobile && { fontSize: 11.5 }]}>
+                      SUBJECT: {(paperSubject.trim() || subjectName).toUpperCase()} · {paperQuestions.length} QUESTIONS
+                    </Text>
+                  </View>
+                ) : (
                 <View style={styles.sheetHeaderCard}>
                   {institutionLogo && logoPosition === 'top-center' ? (
                     <View style={styles.sheetLogoTopCenter}>
@@ -4426,9 +4514,10 @@ export default function QuestionsPdfScreen() {
                     <View style={styles.sheetBoldRule} />
                   )}
                 </View>
+                )}
 
                 {/* Multi-Select & Bulk Organization Bar directly on Paper Sheet */}
-                {paperQuestions.length > 0 && (
+                {audienceMode === 'teacher' && paperQuestions.length > 0 && (
                   <View style={styles.bulkActionPanel}>
                     <View style={styles.bulkTopRow}>
                       <Pressable style={styles.bulkSelectAllBtn} onPress={toggleSelectAllPaperQuestions}>
@@ -4884,6 +4973,14 @@ const styles = StyleSheet.create({
   detailInputCell: { flex: 1 },
 
   controlCard: { padding: 16, marginBottom: 16, borderWidth: 1, borderColor: '#EFE3D8', borderRadius: 16, backgroundColor: '#FFFDF9' },
+  audienceCard: { padding: 12, marginBottom: 14, borderWidth: 1, borderColor: '#EFE3D8', borderRadius: 16, backgroundColor: '#FFFDF9', gap: 10 },
+  audiencePillRow: { flexDirection: 'row', gap: 8 },
+  audiencePill: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingVertical: 10, paddingHorizontal: 10, borderRadius: 12, backgroundColor: '#F6EFE8', borderWidth: 1, borderColor: '#E9DED4' },
+  audiencePillActive: { backgroundColor: '#C85C3E', borderColor: '#C85C3E' },
+  audiencePillText: { fontSize: 12, fontWeight: '700', color: '#76645B' },
+  audiencePillTextActive: { color: '#FFFFFF' },
+  studentQuickBar: { paddingTop: 4, borderTopWidth: 1, borderTopColor: '#F1E7DD' },
+  studentQuickLabel: { fontSize: 11, fontWeight: '700', color: '#76645B', marginBottom: 4 },
   modeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
   modeCard: { minHeight: 44, flexGrow: 1, flexBasis: '46%', flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, borderWidth: 1, borderColor: '#E9DED4', borderRadius: 12, backgroundColor: '#FFF' },
   modeCardSelected: { borderColor: '#C85C3E', backgroundColor: '#FFF6F0' },
