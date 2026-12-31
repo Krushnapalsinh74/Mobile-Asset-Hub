@@ -1132,6 +1132,7 @@ export const eduApi = {
     subject: string;
     chapter: string;
     topic?: string;
+    language?: string;
     options: { mode: "mcq"; count: number; seed?: number; difficulty?: string };
     freshQuestions?: boolean;
   }) =>

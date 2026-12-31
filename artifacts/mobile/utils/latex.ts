@@ -341,10 +341,108 @@ function splitListItems(body: string): string[] {
   return items.filter(Boolean);
 }
 
+function parsePipeTableCells(line: string): string[] | null {
+  if (!line.includes('|')) return null;
+  let s = line.trim();
+  if (!s) return null;
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  const cells: string[] = [];
+  let cur = '';
+  for (let idx = 0; idx < s.length; idx++) {
+    if (s[idx] === '\\' && s[idx + 1] === '|') {
+      cur += '|';
+      idx++;
+      continue;
+    }
+    if (s[idx] === '|') {
+      cells.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += s[idx];
+  }
+  cells.push(cur.trim());
+  return cells.length >= 2 ? cells : null;
+}
+
+function tryParseMarkdownTable(src: string, startIdx: number): {
+  headers: string[];
+  alignments: ('left' | 'center' | 'right')[];
+  rows: string[][];
+  endIdx: number;
+} | null {
+  if (startIdx > 0 && src[startIdx - 1] !== '\n') return null;
+  const lines: { text: string; end: number }[] = [];
+  let pos = startIdx;
+  while (pos < src.length) {
+    const nl = src.indexOf('\n', pos);
+    const lineEnd = nl === -1 ? src.length : nl;
+    const rawLine = src.slice(pos, lineEnd).replace(/\r$/, '');
+    if (!rawLine.trim() || !rawLine.includes('|')) break;
+    lines.push({ text: rawLine, end: nl === -1 ? src.length : nl + 1 });
+    pos = nl === -1 ? src.length : nl + 1;
+  }
+  if (lines.length < 2) return null;
+
+  const headers = parsePipeTableCells(lines[0]!.text);
+  const sep = parsePipeTableCells(lines[1]!.text);
+  if (!headers || !sep || sep.length < 2) return null;
+  const isStrictPipeLine = lines[1]!.text.trim().startsWith('|') && lines[1]!.text.trim().endsWith('|');
+  const sepRe = isStrictPipeLine ? /^:?-{1,}:?$/ : /^:?-{2,}:?$/;
+  if (!sep.every((c) => sepRe.test(c))) return null;
+
+  const colCount = Math.max(headers.length, sep.length);
+  const alignments: ('left' | 'center' | 'right')[] = Array.from({ length: colCount }, (_, ci) => {
+    const cell = sep[ci] || '';
+    if (cell.startsWith(':') && cell.endsWith(':')) return 'center';
+    if (cell.endsWith(':')) return 'right';
+    return 'left';
+  });
+  const normHeaders = Array.from({ length: colCount }, (_, ci) => headers[ci] ?? '');
+  const rows: string[][] = [];
+  for (let r = 2; r < lines.length; r++) {
+    const parsed = parsePipeTableCells(lines[r]!.text);
+    if (!parsed) break;
+    rows.push(Array.from({ length: colCount }, (_, ci) => parsed[ci] ?? ''));
+  }
+
+  return {
+    headers: normHeaders,
+    alignments,
+    rows,
+    endIdx: lines[lines.length - 1]!.end,
+  };
+}
+
 function renderProseLatexHtml(src: string): string {
   let out = '';
   let i = 0;
   while (i < src.length) {
+    const mdTable = tryParseMarkdownTable(src, i);
+    if (mdTable) {
+      const ths = mdTable.headers
+        .map(
+          (h, ci) =>
+            `<th style="border:1px solid #cbd5e1;padding:6px 10px;text-align:${mdTable.alignments[ci]};font-weight:700;background:#f8fafc;color:#111827;">${renderProseLatexHtml(h)}</th>`
+        )
+        .join('');
+      const trs = mdTable.rows
+        .map(
+          (row) =>
+            `<tr>${row
+              .map(
+                (cell, ci) =>
+                  `<td style="border:1px solid #cbd5e1;padding:6px 10px;text-align:${mdTable.alignments[ci]};vertical-align:top;">${renderProseLatexHtml(cell)}</td>`
+              )
+              .join('')}</tr>`
+        )
+        .join('');
+      out += `<div class="mdTableWrap" style="margin:8px 0;overflow-x:auto;max-width:100%;"><table class="mdTable" style="width:100%;border-collapse:collapse;border:1px solid #cbd5e1;font-size:0.94em;background:#ffffff;"><thead><tr>${ths}</tr></thead>${trs ? `<tbody>${trs}</tbody>` : ''}</table></div>`;
+      i = mdTable.endIdx;
+      continue;
+    }
+
     const envMatch = src.slice(i).match(/^\\begin\{(enumerate|itemize)\}(?:\s*\[[^\]]*\])?/);
     if (envMatch) {
       const envName = envMatch[1] as 'enumerate' | 'itemize';

@@ -511,6 +511,10 @@ function makeQuestionSheetHtml({
     .promptRow{display:grid;grid-template-columns:26px 1fr auto;gap:6px;align-items:baseline}
     .qNum{font-weight:700;color:#000;white-space:nowrap}
     .qText{color:#000;font-weight:400;text-align:left;min-width:0;word-wrap:break-word}
+    .mdTable{border-color:#222 !important;font-size:9.5pt !important}
+    .mdTable th,.mdTable td{border-color:#222 !important;padding:4px 7px !important;color:#000 !important}
+    .paperBody.twoColumns .mdTable{font-size:8.2pt !important}
+    .paperBody.twoColumns .mdTable th,.paperBody.twoColumns .mdTable td{padding:3px 5px !important}
     .qMarks{margin-left:10px;color:#000;font-size:10.5pt;font-weight:400;white-space:nowrap}
     .optionsGrid{display:grid;gap:5px 14px;margin:7px 0 2px 28px}
     .optionsGrid4{grid-template-columns:repeat(4,minmax(0,1fr))}
@@ -2059,6 +2063,7 @@ export default function QuestionsPdfScreen() {
             standard: standardId || standardName || '',
             subject: paperSubject.trim() || subjectName,
             chapter: chapter.name,
+            language: selectedLanguage,
             options: {
               mode: 'mcq',
               count: perCallCount,
