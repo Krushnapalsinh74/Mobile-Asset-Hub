@@ -445,14 +445,17 @@ function makeQuestionSheetHtml({
         </div>
         ${allQuestionsList.map((q, idx) => {
           const ans = formatAnswer(q);
-          const expl = getQuestionExplanation(q);
+          const f1Sol = getLocalizedPaperFields(q, lang1);
+          const f2Sol = isBilingual && lang2 ? getLocalizedPaperFields(q, lang2) : null;
+          const expl1 = f1Sol.explanation;
+          const expl2 = f2Sol && f2Sol.explanation.trim() && f2Sol.explanation.trim() !== expl1.trim() ? f2Sol.explanation : '';
           return `
             <article class="solutionCard">
               <div class="solutionHead">
                 <span class="solQNum">Question ${idx + 1}</span>
                 ${ans ? `<span class="solAns">Answer: ${renderTextHtml(ans)}</span>` : ''}
               </div>
-              ${expl ? `<div class="solBody">${renderTextHtml(expl)}</div>` : '<div class="solBody emptySol">No additional explanation provided.</div>'}
+              ${expl1 ? `<div class="solBody">${renderTextHtml(expl1)}${expl2 ? `<div style="margin-top:5px;padding-top:5px;border-top:1px dashed #ccc">${renderTextHtml(expl2)}</div>` : ''}</div>` : '<div class="solBody emptySol">No additional explanation provided.</div>'}
             </article>
           `;
         }).join('')}
@@ -2796,20 +2799,24 @@ export default function QuestionsPdfScreen() {
       showAnswerLines: isStudent ? false : showAnswerLines,
       questions: paperQuestions.map((question) => ({
         ...question,
-        _editedText: editedQuestionByKey[question._key] ?? question.question,
-        _editedOptions: editedOptionsByKey[question._key] ?? question.options,
-        _editedAnswer: editedAnswerByKey[question._key] ?? question.answer,
-        _editedExplanation: editedExplanationByKey[question._key] ?? question.explanation ?? question.solution,
+        _editedText: editedQuestionByKey[question._key],
+        _editedOptions: editedOptionsByKey[question._key],
+        _editedAnswer: editedAnswerByKey[question._key],
+        _editedExplanation: editedExplanationByKey[question._key],
       })),
       sections: !isStudent && sectionsActive ? customSections.map((section) => ({
         ...section,
-        questions: section.questions.map((question) => ({
-          ...question,
-          _editedText: editedQuestionByKey[question._key] ?? question.question,
-          _editedOptions: editedOptionsByKey[question._key] ?? question.options,
-          _editedAnswer: editedAnswerByKey[question._key] ?? question.answer,
-          _editedExplanation: editedExplanationByKey[question._key] ?? question.explanation ?? question.solution,
-        })),
+        questions: section.questions.map((question) => {
+          const extra = bilingualTrByKey[question._key];
+          return {
+            ...question,
+            ...(extra ? { translations: { ...(question.translations ?? {}), ...extra } } : {}),
+            _editedText: editedQuestionByKey[question._key],
+            _editedOptions: editedOptionsByKey[question._key],
+            _editedAnswer: editedAnswerByKey[question._key],
+            _editedExplanation: editedExplanationByKey[question._key],
+          };
+        }),
       })) : undefined,
       marks: getMarks,
       answerKeyMode,
@@ -2839,6 +2846,24 @@ export default function QuestionsPdfScreen() {
         timestamp: Date.now(),
         questions: paperQuestions.map((q) => {
           const f1 = getLocalizedPaperFields(q, selectedLanguage);
+          const f2 = isBilingualPdf && secondaryLanguage ? getLocalizedPaperFields(q, secondaryLanguage) : null;
+          const mergedTranslations: Record<string, QuestionTranslation> = { ...(q.translations ?? {}) };
+          if (!editedQuestionByKey[q._key] && !editedOptionsByKey[q._key]) {
+            if (selectedLanguage) {
+              mergedTranslations[selectedLanguage] = {
+                question: f1.prompt,
+                options: f1.options,
+                explanation: f1.explanation,
+              };
+            }
+            if (f2 && secondaryLanguage) {
+              mergedTranslations[secondaryLanguage] = {
+                question: f2.prompt,
+                options: f2.options,
+                explanation: f2.explanation,
+              };
+            }
+          }
           return {
             question: editedQuestionByKey[q._key] ?? f1.prompt,
             options: editedOptionsByKey[q._key] ?? f1.options,
@@ -2847,7 +2872,7 @@ export default function QuestionsPdfScreen() {
             explanation: editedExplanationByKey[q._key] ?? f1.explanation,
             marks: getMarks(q),
             chapterName: q._chapterName,
-            ...(q.translations ? { translations: q.translations } : {}),
+            ...(Object.keys(mergedTranslations).length > 0 ? { translations: mergedTranslations } : {}),
           };
         }),
       }).catch(() => {});
