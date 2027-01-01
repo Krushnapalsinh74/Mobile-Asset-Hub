@@ -283,7 +283,7 @@ function extractDiagrams(text: string): { text: string; diagrams: string[] } {
       }
     } else if (dtype === 'svg') {
       const svg = normalizeSvgForWhitePaper(innerContent);
-      html = `<div style="margin:10px 0;overflow-x:auto;text-align:center;line-height:0">${svg}</div>`;
+      html = `<div style="margin:10px 0;text-align:center;"><div class="diagramSvgCard" style="display:inline-block;width:100%;max-width:420px;overflow-x:auto;background:#ffffff;color:#111827;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;line-height:0;box-sizing:border-box;">${svg}</div></div>`;
     }
     const idx = diagrams.length;
     diagrams.push(html);

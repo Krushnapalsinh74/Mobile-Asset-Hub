@@ -528,6 +528,9 @@ function makeQuestionSheetHtml({
     .inlineAnswer,.inlineExplanation{margin:6px 0 0 28px;padding:6px 10px;border-left:2px solid #000;background:#fafafa;font-size:10pt;line-height:1.42}
     .diagram{font-family:"Courier New",monospace;white-space:pre-wrap;margin:8px 0 4px 28px;padding:6px 8px;border:1px solid #ccc;font-size:9.5pt}
     .diagramImage{display:block;max-width:85%;max-height:240px;object-fit:contain;margin:8px auto 6px}
+    .diagramSvgCard{max-width:360px !important;border-color:#d4d4d4 !important;padding:6px 8px !important}
+    .diagramSvgCard svg{width:100%;max-width:100%;max-height:190px;height:auto;display:block;margin:0 auto}
+    @media print{.diagramSvgCard{border:none !important;padding:2px 0 !important}}
     .screenFooter{display:flex;justify-content:space-between;align-items:center;border-top:1px solid #000;padding-top:6px;margin-top:24px;font-size:9pt;color:#111}
     @media print{.screenFooter{display:none}}
     .pageBreak{page-break-before:always !important;break-before:page !important;display:block;height:0;clear:both}

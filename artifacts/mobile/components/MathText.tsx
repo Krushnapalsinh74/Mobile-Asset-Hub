@@ -19,6 +19,7 @@ if (Platform.OS === 'web' && typeof document !== 'undefined') {
       .katex { font-size: 1em !important; line-height: inherit; }
       .katex-display { margin: 6px 0; overflow-x: auto; }
       .katex-display > .katex { text-align: center; }
+      .diagramSvgCard svg { max-width: 100%; width: 100%; max-height: 220px; height: auto; display: block; margin: 0 auto; }
     `;
     document.head.appendChild(style);
   }
@@ -57,6 +58,7 @@ html,body{background:transparent;overflow:hidden}
 .katex{font-size:1em}
 .katex-display{margin:4px 0;overflow-x:auto}
 svg{max-width:100%;height:auto}
+.diagramSvgCard svg{width:100%;max-height:220px;display:block;margin:0 auto}
 </style>
 </head>
 <body>
