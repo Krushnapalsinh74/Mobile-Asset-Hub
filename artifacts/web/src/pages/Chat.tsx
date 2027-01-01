@@ -42,22 +42,56 @@ export default function Chat() {
     if (!textToSend.trim() || loading) return;
 
     const userMsg: ChatMsg = { role: "user", content: textToSend };
-    setMessages(prev => [...prev, userMsg]);
+    const assistantIndex = messages.length + 1;
+    setMessages(prev => [...prev, userMsg, { role: "assistant", content: "" }]);
     setInput("");
     setLoading(true);
 
+    let gotFirstChunk = false;
     try {
-      const res = await eduApi.chat({
-        message: textToSend,
-        boardId: boardId || undefined,
-        standardId: standardId || undefined,
-        context: messages.map(m => `${m.role}: ${m.content}`).join('\n')
+      const res = await eduApi.chatStream(
+        {
+          message: textToSend,
+          boardId: boardId || undefined,
+          standardId: standardId || undefined,
+          context: messages.map(m => `${m.role}: ${m.content}`).join('\n')
+        },
+        (partialText) => {
+          if (!gotFirstChunk && partialText) {
+            gotFirstChunk = true;
+            setLoading(false);
+          }
+          setMessages(prev => {
+            const next = [...prev];
+            if (next[assistantIndex]) {
+              next[assistantIndex] = { role: "assistant", content: partialText };
+            }
+            return next;
+          });
+        },
+      );
+
+      setMessages(prev => {
+        const next = [...prev];
+        if (next[assistantIndex]) {
+          next[assistantIndex] = { role: "assistant", content: res.response };
+        }
+        return next;
       });
-      
-      setMessages(prev => [...prev, { role: "assistant", content: res.response }]);
     } catch (err) {
       console.error(err);
-      setMessages(prev => [...prev, { role: "assistant", content: "I'm sorry, I'm having trouble connecting right now. Please try again later." }]);
+      if (!gotFirstChunk) {
+        setMessages(prev => {
+          const next = [...prev];
+          if (next[assistantIndex]) {
+            next[assistantIndex] = {
+              role: "assistant",
+              content: "I'm sorry, I'm having trouble connecting right now. Please try again later."
+            };
+          }
+          return next;
+        });
+      }
     } finally {
       setLoading(false);
     }
@@ -102,6 +136,7 @@ export default function Chat() {
         )}
         
         {messages.map((msg, i) => (
+          msg.role === 'assistant' && !msg.content ? null : (
           <div key={i} style={{ 
             display: 'flex', 
             gap: '12px',
@@ -147,6 +182,7 @@ export default function Chat() {
               )}
             </div>
           </div>
+          )
         ))}
         
         {loading && (

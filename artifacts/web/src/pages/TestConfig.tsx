@@ -38,7 +38,7 @@ export default function TestConfig() {
   useEffect(() => {
     if (chapterId) {
       setScanningLangs(true);
-      eduApi.getBankQuestions({ chapterId, topicId: topicId || undefined })
+      eduApi.getBankQuestions({ chapterId, topicId: topicId || undefined, limit: 25, hideTotal: true })
         .then(qs => {
           const langSet = new Set<string>(['en']);
           qs.forEach(q => {

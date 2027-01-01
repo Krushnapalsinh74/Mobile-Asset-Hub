@@ -468,13 +468,17 @@ export default function TestConfigScreen() {
         let bankPool: any[] = [];
         try {
           const singleTopicId = paramTopicId && resolvedChapterIds.length === 1 ? paramTopicId : undefined;
+          const randomFetchLimit = useRandomPercentages
+            ? Math.min(200, Math.max(targetTotal * 2, targetTotal + 15))
+            : Math.min(200, targetTotal + Math.min(10, Math.ceil(targetTotal * 0.25)));
           const rawBank = await eduApi.getBankQuestions({
             chapterId: resolvedChapterIds.join(','),
             ...(singleTopicId ? { topicId: singleTopicId } : {}),
             ...(activeDiffs.length === 1 ? { difficulty: activeDiffs[0] } : {}),
             lang: queryLang,
+            langs: selectedLangs.join(','),
             random: true,
-            limit: Math.min(200, Math.max(targetTotal * 3, 120)),
+            limit: randomFetchLimit,
             hideTotal: true,
           });
           bankPool = filterMcq(rawBank);
@@ -644,205 +648,235 @@ export default function TestConfigScreen() {
 
         allQuestions = shuffleArray(picked).slice(0, targetTotal);
       } else {
-      for (let chapterIdx = 0; chapterIdx < configList.length; chapterIdx++) {
-        const cfg = configList[chapterIdx]!;
+      const chapterResultsList = await Promise.all(
+        configList.map(async (cfg, chapterIdx) => {
+          let resolvedTopicName: string | undefined;
+          let resolvedTopicIds: string[] = [];
 
-        let resolvedTopicName: string | undefined;
-        let resolvedTopicIds: string[] = [];
-
-        if (cfg.expanded) {
-          const topicQuery = topicQueries[chapterIdx];
-          const loadedTopics: Topic[] = topicQuery?.data ?? [];
-          const activeTopics = loadedTopics.filter(
-            t => topicStates[getId(t)]?.selected !== false,
-          );
-          if (activeTopics.length > 0 && activeTopics.length < loadedTopics.length) {
-            resolvedTopicName = activeTopics.map(t => t.name).join(', ');
-            resolvedTopicIds = activeTopics.map(t => getId(t));
-          }
-        } else {
-          const presetForChapter = presetTopicNamesByChapterIndex[chapterIdx] ?? [];
-          if (presetForChapter.length > 0) {
-            resolvedTopicName = presetForChapter.join(', ');
-          }
-          // Single topic selected via URL param
-          if (paramTopicId && resolvedChapterIds.length === 1) {
-            resolvedTopicIds = [paramTopicId];
-          }
-        }
-
-        const activeDiffs = cfg.difficulties.filter(
-          d => (cfg.difficultyBreakdown[d] ?? 0) > 0,
-        );
-
-        // ── Step 1: Try fetching from the admin question bank ──────────────
-        setLoadingMsg(`📚 Fetching saved questions for "${cfg.chapterName}"…`);
-
-        let usedBank = false;
-        let bankPool: any[] = [];
-
-        try {
-          const singleTopicId = resolvedTopicIds.length === 1 ? resolvedTopicIds[0] : undefined;
-          const bankQuestions = await eduApi.getBankQuestions({
-            chapterId: cfg.chapterId,
-            topicId: singleTopicId,
-            lang: queryLang,
-          });
-
-          // Filter by topic names if multiple topics selected
-          let filtered = bankQuestions;
-          if (resolvedTopicName && !singleTopicId && bankQuestions.length > 0) {
-            const topicNameSet = resolvedTopicName
-              .split(', ')
-              .map(t => t.trim().toLowerCase());
-            const byTopic = bankQuestions.filter(
-              q => q.topicName &&
-                topicNameSet.some(t => q.topicName!.toLowerCase().includes(t)),
+          if (cfg.expanded) {
+            const topicQuery = topicQueries[chapterIdx];
+            const loadedTopics: Topic[] = topicQuery?.data ?? [];
+            const activeTopics = loadedTopics.filter(
+              t => topicStates[getId(t)]?.selected !== false,
             );
-            if (byTopic.length > 0) filtered = byTopic;
-          }
-
-          if (filtered.length > 0) {
-            // Group by difficulty
-            const byDiff: Record<string, any[]> = {};
-            for (const q of filtered) {
-              const d = q.difficulty ?? 'medium';
-              byDiff[d] = [...(byDiff[d] ?? []), q];
+            if (activeTopics.length > 0 && activeTopics.length < loadedTopics.length) {
+              resolvedTopicName = activeTopics.map(t => t.name).join(', ');
+              resolvedTopicIds = activeTopics.map(t => getId(t));
             }
+          } else {
+            const presetForChapter = presetTopicNamesByChapterIndex[chapterIdx] ?? [];
+            if (presetForChapter.length > 0) {
+              resolvedTopicName = presetForChapter.join(', ');
+            }
+            if (paramTopicId && resolvedChapterIds.length === 1) {
+              resolvedTopicIds = [paramTopicId];
+            }
+          }
 
-            // Check if bank has enough per requested difficulty
-            const totalNeededForChapter = activeDiffs.reduce(
-              (s, d) => s + Math.min(cfg.difficultyBreakdown[d] ?? 0, 25),
-              0,
+          const activeDiffs = cfg.difficulties.filter(
+            d => (cfg.difficultyBreakdown[d] ?? 0) > 0,
+          );
+          const totalNeededForChapter = activeDiffs.reduce(
+            (s, d) => s + Math.min(cfg.difficultyBreakdown[d] ?? 0, 25),
+            0,
+          );
+
+          // ── Step 1: Fetch only what we need from the question bank ────────
+          setLoadingMsg(`📚 Loading questions for "${cfg.chapterName}"…`);
+
+          const pickedFromBank: any[] = [];
+          const missingByDiff: Partial<Record<Difficulty, number>> = {};
+
+          try {
+            const singleTopicId = resolvedTopicIds.length === 1 ? resolvedTopicIds[0] : undefined;
+            const bankFetchLimit = Math.min(
+              200,
+              activeDiffs.length === 1
+                ? totalNeededForChapter + Math.min(6, Math.ceil(totalNeededForChapter * 0.25))
+                : Math.max(totalNeededForChapter * 2, totalNeededForChapter + 10),
             );
-            const hasEnoughPerDiff = activeDiffs.every(d => {
-              const needed = Math.min(cfg.difficultyBreakdown[d] ?? 0, 25);
-              return (byDiff[d]?.length ?? 0) >= needed;
+            const bankQuestions = await eduApi.getBankQuestions({
+              chapterId: cfg.chapterId,
+              topicId: singleTopicId,
+              ...(activeDiffs.length === 1 ? { difficulty: activeDiffs[0] } : {}),
+              lang: queryLang,
+              langs: selectedLangs.join(','),
+              random: true,
+              limit: bankFetchLimit,
+              hideTotal: true,
             });
 
-            if (hasEnoughPerDiff) {
-              // Perfect — take exact needed count per difficulty
+            let filtered = bankQuestions;
+            if (resolvedTopicName && !singleTopicId && bankQuestions.length > 0) {
+              const topicNameSet = resolvedTopicName
+                .split(', ')
+                .map(t => t.trim().toLowerCase());
+              const byTopic = bankQuestions.filter(
+                q => q.topicName &&
+                  topicNameSet.some(t => q.topicName!.toLowerCase().includes(t)),
+              );
+              if (byTopic.length > 0) filtered = byTopic;
+            }
+
+            if (filtered.length > 0) {
+              const byDiff: Record<string, any[]> = {};
+              for (const q of filtered) {
+                const d = String(q.difficulty ?? 'medium').toLowerCase().trim();
+                (byDiff[d] ??= []).push(q);
+              }
+
+              const usedIds = new Set<string>();
+              const getKey = (q: any) => String(q?.id ?? q?.question ?? '').slice(0, 120);
+
               for (const diff of activeDiffs) {
                 const needed = Math.min(cfg.difficultyBreakdown[diff] ?? 0, 25);
                 const diffLabel = DIFFICULTY_OPTIONS.find(o => o.value === diff)?.label ?? diff;
-                const shuffled = [...(byDiff[diff] ?? [])].sort(() => Math.random() - 0.5);
-                bankPool.push(
-                  ...shuffled.slice(0, needed).map(q => ({ ...q, _difficulty: diffLabel })),
-                );
-              }
-              usedBank = true;
-            } else if (filtered.length >= totalNeededForChapter) {
-              // Has enough total but not split by difficulty — shuffle and take needed
-              const shuffled = [...filtered].sort(() => Math.random() - 0.5);
-              bankPool = shuffled.slice(0, totalNeededForChapter).map(q => ({
-                ...q,
-                _difficulty:
-                  DIFFICULTY_OPTIONS.find(o => o.value === (q.difficulty ?? 'medium'))?.label ??
-                  'Medium',
-              }));
-              usedBank = true;
-            }
-          }
-        } catch (err: any) {
-          if (err?.status === 402) {
-            router.replace('/payment' as any);
-            return;
-          }
-          // Bank unavailable — fall through to AI
-        }
-
-        if (usedBank) {
-          chapterResults.push(bankPool);
-          continue;
-        }
-
-        // ── Step 2: Fall back to AI generation ────────────────────────────
-        setLoadingMsg(
-          `⚡ Generating ${activeDiffs.map(d => DIFFICULTY_OPTIONS.find(o => o.value === d)?.label).join(' + ')} for "${cfg.chapterName}"…`,
-        );
-
-        const globalSeen = new Set<string>();
-
-        const diffResults = await Promise.all(
-          activeDiffs.map(async diff => {
-            const needed = Math.min(cfg.difficultyBreakdown[diff] ?? 0, 25);
-            if (needed === 0) return [];
-
-            const diffOpt = DIFFICULTY_OPTIONS.find(o => o.value === diff)!;
-            const pool: any[] = [];
-            const seen = new Set<string>();
-            let attempts = 0;
-            let serverHitLimit = false;
-
-            while (pool.length < needed && attempts < MAX_ATTEMPTS && !serverHitLimit) {
-              attempts++;
-
-              const remaining = needed - pool.length;
-              const raw = await eduApi
-                .generateQuestions({
-                  board: boardId ?? boardName ?? '',
-                  standard: standardId ?? standardName ?? '',
-                  subject: cfg.subjectName,
-                  chapter: cfg.chapterName,
-                  ...(resolvedTopicName ? { topic: resolvedTopicName } : {}),
-                  options: {
-                    mode: 'mcq',
-                    count: remaining,
-                    seed: Math.floor(Math.random() * 9_000_000) + attempts * 137_003,
-                    difficulty: diff,
-                  },
-                  freshQuestions: true,
-                })
-                .catch(() => ({} as Record<string, unknown>));
-
-              const { questions: rawBatch, serverActual } = parseQuestionsFromResponse(raw);
-              const batch = filterMcq(rawBatch);
-
-              if (serverActual !== undefined && serverActual < remaining) {
-                serverHitLimit = true;
-              }
-
-              let newInBatch = 0;
-              for (const q of batch) {
-                const key = String(q?.question ?? '')
-                  .toLowerCase()
-                  .replace(/\s+/g, ' ')
-                  .trim()
-                  .slice(0, 120);
-                if (!key) continue;
-                if (!seen.has(key)) {
-                  seen.add(key);
-                  pool.push({ ...q, _difficulty: diffOpt.label });
-                  newInBatch++;
+                const shuffled = shuffleArray(byDiff[diff] ?? []);
+                let taken = 0;
+                for (const q of shuffled) {
+                  if (taken >= needed) break;
+                  const k = getKey(q);
+                  if (usedIds.has(k)) continue;
+                  usedIds.add(k);
+                  pickedFromBank.push({ ...q, _difficulty: diffLabel });
+                  taken++;
+                }
+                if (taken < needed) {
+                  missingByDiff[diff] = needed - taken;
                 }
               }
 
-              if (batch.length > 0 && newInBatch === 0 && pool.length > 0) break;
+              // Top up remaining shortfall from any other bank questions in this chapter before calling AI
+              const totalStillMissing = Object.values(missingByDiff).reduce((s, n) => s + (n ?? 0), 0);
+              if (totalStillMissing > 0) {
+                const extras = shuffleArray(filtered).filter(q => !usedIds.has(getKey(q)));
+                for (const diff of activeDiffs) {
+                  let gap = missingByDiff[diff] ?? 0;
+                  while (gap > 0 && extras.length > 0) {
+                    const q = extras.shift()!;
+                    const k = getKey(q);
+                    if (usedIds.has(k)) continue;
+                    usedIds.add(k);
+                    const d = String(q.difficulty ?? diff).toLowerCase().trim();
+                    const diffLabel = DIFFICULTY_OPTIONS.find(o => o.value === d)?.label ?? d;
+                    pickedFromBank.push({ ...q, _difficulty: diffLabel });
+                    gap--;
+                  }
+                  if (gap > 0) missingByDiff[diff] = gap;
+                  else delete missingByDiff[diff];
+                }
+              }
+            } else {
+              for (const diff of activeDiffs) {
+                missingByDiff[diff] = Math.min(cfg.difficultyBreakdown[diff] ?? 0, 25);
+              }
             }
-
-            return pool.slice(0, needed);
-          }),
-        );
-
-        // Merge results — deduplicate across difficulty pools
-        const allForChapter: any[] = [];
-        for (const pool of diffResults) {
-          for (const q of pool) {
-            const key = String(q?.question ?? '')
-              .toLowerCase()
-              .replace(/\s+/g, ' ')
-              .trim()
-              .slice(0, 120);
-            if (key && !globalSeen.has(key)) {
-              globalSeen.add(key);
-              allForChapter.push(q);
+          } catch (err: any) {
+            if (err?.status === 402) {
+              throw err;
+            }
+            for (const diff of activeDiffs) {
+              missingByDiff[diff] = Math.min(cfg.difficultyBreakdown[diff] ?? 0, 25);
             }
           }
-        }
 
-        chapterResults.push(allForChapter);
-      }
+          const shortfallDiffs = Object.keys(missingByDiff) as Difficulty[];
+          if (shortfallDiffs.length === 0) {
+            return pickedFromBank;
+          }
 
+          // ── Step 2: AI-generate ONLY the missing shortfall ────────────────
+          setLoadingMsg(
+            `⚡ Generating missing questions for "${cfg.chapterName}"…`,
+          );
+
+          const globalSeen = new Set<string>(
+            pickedFromBank
+              .map(q => String(q?.question ?? '').toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 120))
+              .filter(Boolean),
+          );
+
+          const diffResults = await Promise.all(
+            shortfallDiffs.map(async diff => {
+              const needed = missingByDiff[diff] ?? 0;
+              if (needed === 0) return [];
+
+              const diffOpt = DIFFICULTY_OPTIONS.find(o => o.value === diff)!;
+              const pool: any[] = [];
+              const seen = new Set<string>();
+              let attempts = 0;
+              let serverHitLimit = false;
+
+              while (pool.length < needed && attempts < MAX_ATTEMPTS && !serverHitLimit) {
+                attempts++;
+                const remaining = needed - pool.length;
+                const raw = await eduApi
+                  .generateQuestions({
+                    board: boardId ?? boardName ?? '',
+                    standard: standardId ?? standardName ?? '',
+                    subject: cfg.subjectName,
+                    chapter: cfg.chapterName,
+                    ...(resolvedTopicName ? { topic: resolvedTopicName } : {}),
+                    ...(queryLang && queryLang !== 'en' ? { language: queryLang } : {}),
+                    options: {
+                      mode: 'mcq',
+                      count: remaining,
+                      seed: Math.floor(Math.random() * 9_000_000) + attempts * 137_003,
+                      difficulty: diff,
+                    },
+                    freshQuestions: true,
+                  })
+                  .catch(() => ({} as Record<string, unknown>));
+
+                const { questions: rawBatch, serverActual } = parseQuestionsFromResponse(raw);
+                const batch = filterMcq(rawBatch);
+
+                if (serverActual !== undefined && serverActual < remaining) {
+                  serverHitLimit = true;
+                }
+
+                let newInBatch = 0;
+                for (const q of batch) {
+                  const key = String(q?.question ?? '')
+                    .toLowerCase()
+                    .replace(/\s+/g, ' ')
+                    .trim()
+                    .slice(0, 120);
+                  if (!key) continue;
+                  if (!seen.has(key) && !globalSeen.has(key)) {
+                    seen.add(key);
+                    pool.push({ ...q, _difficulty: diffOpt.label });
+                    newInBatch++;
+                  }
+                }
+
+                if (batch.length > 0 && newInBatch === 0 && pool.length > 0) break;
+              }
+
+              return pool.slice(0, needed);
+            }),
+          );
+
+          const allForChapter: any[] = [...pickedFromBank];
+          for (const pool of diffResults) {
+            for (const q of pool) {
+              const key = String(q?.question ?? '')
+                .toLowerCase()
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 120);
+              if (key && !globalSeen.has(key)) {
+                globalSeen.add(key);
+                allForChapter.push(q);
+              }
+            }
+          }
+
+          return allForChapter;
+        }),
+      );
+
+      chapterResults.push(...chapterResultsList);
       allQuestions = chapterResults.flat();
       }
 
@@ -851,52 +885,8 @@ export default function TestConfigScreen() {
         return;
       }
 
-      // Generate AI text diagrams for visual questions (one batch call)
-      setLoadingMsg('🎨 Generating diagrams for visual questions…');
-      const firstCfg = configList[0]!;
-      allQuestions = await generateDiagramsForQuestions(
-        allQuestions,
-        boardId ?? boardName ?? '',
-        standardId ?? standardName ?? '',
-        firstCfg.subjectName,
-        firstCfg.chapterName,
-      );
-
-      // Ensure bilingual translations exist on questions when 2 languages are selected
-      const extraLangs = selectedLangs.filter((code) => code !== 'en');
-      if (selectedLangs.length > 1 && extraLangs.length > 0) {
-        const missingItems = allQuestions.filter((q) =>
-          extraLangs.some((code) => !q.translations?.[code]?.question),
-        );
-        if (missingItems.length > 0 && missingItems.length <= 35) {
-          setLoadingMsg('🌐 Preparing bilingual translations…');
-          await Promise.all(
-            allQuestions.map(async (q, idx) => {
-              const nextTr = { ...(q.translations ?? {}) };
-              for (const code of extraLangs) {
-                if (!nextTr[code]?.question) {
-                  try {
-                    const [trQ, trOpts] = await Promise.all([
-                      translateText(String(q.question || ''), code),
-                      Array.isArray(q.options) && q.options.length > 0
-                        ? Promise.all(q.options.map((o: string) => translateText(String(o || ''), code)))
-                        : Promise.resolve(undefined),
-                    ]);
-                    nextTr[code] = {
-                      ...(nextTr[code] ?? {}),
-                      question: trQ,
-                      ...(trOpts ? { options: trOpts } : {}),
-                    };
-                  } catch {
-                    // keep fallback if translation API fails
-                  }
-                }
-              }
-              allQuestions[idx] = { ...q, translations: nextTr };
-            }),
-          );
-        }
-      }
+      // Skip blocking LLM diagram generation & MyMemory bulk translation loops so quiz opens immediately.
+      // Existing DB diagrams and stored translations render immediately in /test-quiz.
 
       const sessionId = saveQuestions(allQuestions);
 
@@ -971,7 +961,11 @@ export default function TestConfigScreen() {
       }
 
       doLaunch();
-    } catch {
+    } catch (err: any) {
+      if (err?.status === 402) {
+        router.replace('/payment' as any);
+        return;
+      }
       setError('Failed to generate questions. Check your connection and try again.');
     } finally {
       setLoading(false);

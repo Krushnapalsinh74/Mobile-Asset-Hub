@@ -53,11 +53,14 @@ export default function TestQuiz({ subjectId, chapterId }: { subjectId: string, 
           const allBank = await eduApi.getBankQuestions({
             chapterId: chapterId || '',
             topicId: topicId || undefined,
-            lang: selectedLang !== 'en' ? selectedLang : undefined
+            lang: selectedLang !== 'en' ? selectedLang : undefined,
+            langs: selectedLang,
+            random: true,
+            limit: Math.max(1, Math.min(200, count)),
+            hideTotal: true,
           });
           
           if (allBank.length > 0) {
-             // Shuffle and slice `count` questions
              const shuffled = [...allBank].sort(() => 0.5 - Math.random());
              fetchedQuestions = shuffled.slice(0, count);
           }

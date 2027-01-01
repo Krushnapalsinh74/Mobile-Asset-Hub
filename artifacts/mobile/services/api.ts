@@ -386,11 +386,311 @@ export async function postTutorChat(payload: {
     method: "POST",
     body: JSON.stringify(payload),
   });
-  const text = String(data?.reply || data?.response || "").trim();
+  const text = sanitizeTutorText(String(data?.reply || data?.response || ""));
   if (!text) {
     throw new Error("AI Tutor returned an empty response.");
   }
   return text;
+}
+
+/**
+ * Ensures accidental JSON envelopes or SSE framing never leak as raw JSON in the chat UI.
+ */
+export function sanitizeTutorText(raw: string): string {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "";
+
+  // Never show raw SSE lines if a proxy buffered/rewrote content-type
+  if (/^data:\s*\{/.test(trimmed)) {
+    const pieces: string[] = [];
+    for (const line of trimmed.split(/\r?\n/)) {
+      const l = line.trim();
+      if (!l.startsWith("data:")) continue;
+      const body = l.slice(5).trim();
+      if (!body || body === "[DONE]") continue;
+      try {
+        const obj = JSON.parse(body);
+        if (typeof obj?.delta === "string") pieces.push(obj.delta);
+        else if (typeof obj?.reply === "string") pieces.push(obj.reply);
+        else if (typeof obj?.response === "string") pieces.push(obj.response);
+      } catch {}
+    }
+    if (pieces.length > 0) return pieces.join("").trim();
+  }
+
+  // Unwrap single JSON envelope like {"reply":"..."} or {"response":"..."}
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const val = parsed.reply ?? parsed.response ?? parsed.content ?? parsed.message ?? parsed.text;
+        if (typeof val === "string" && val.trim()) {
+          return val.trim();
+        }
+      }
+    } catch {}
+  }
+
+  return trimmed;
+}
+
+function parseSseFrames(
+  rawChunk: string,
+  state: { buffer: string; fullText: string; streamError: PlanError | Error | null; emittedAny: boolean },
+  onChunk: (fullText: string) => void,
+): void {
+  state.buffer += rawChunk;
+  const lastNewline = state.buffer.lastIndexOf("\n");
+  if (lastNewline < 0) return;
+
+  const complete = state.buffer.slice(0, lastNewline);
+  state.buffer = state.buffer.slice(lastNewline + 1);
+
+  for (const line of complete.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || !trimmed.startsWith("data:")) continue;
+    const payload = trimmed.slice(5).trim();
+    if (!payload || payload === "[DONE]") continue;
+    try {
+      const obj = JSON.parse(payload);
+      if (obj?.error) {
+        const code = String(obj.code || "AI_STREAM_ERROR");
+        const message = String(obj.error);
+        state.streamError = code.startsWith("AI_") ? new PlanError(403, code, message) : new Error(message);
+        continue;
+      }
+      if (typeof obj?.delta === "string" && obj.delta.length > 0) {
+        state.emittedAny = true;
+        state.fullText += obj.delta;
+        onChunk(state.fullText);
+      }
+    } catch {
+      // Ignore partial/malformed SSE JSON frame — never render raw JSON to user
+    }
+  }
+}
+
+export async function postTutorChatStream(
+  payload: {
+    message: string;
+    systemPrompt: string;
+    history?: Array<{ role: string; content: string }>;
+    imageUrl?: string;
+  },
+  onChunk: (fullTextSoFar: string) => void,
+): Promise<string> {
+  const token = await getYunoraToken();
+
+  const handleHttpError = (status: number, rawText: string) => {
+    if (status === 402) {
+      let code = "NO_ACTIVE_PLAN";
+      let message = "Active paid plan required.";
+      try {
+        const parsed = JSON.parse(rawText);
+        if (parsed?.code) code = String(parsed.code);
+        if (parsed?.error) message = String(parsed.error);
+      } catch {}
+      throw new PlanError(402, code, message);
+    }
+    if (status === 403) {
+      let code = "FORBIDDEN";
+      let message = "Access denied.";
+      try {
+        const parsed = JSON.parse(rawText);
+        if (parsed?.code) code = String(parsed.code);
+        if (parsed?.error) message = String(parsed.error);
+      } catch {}
+      if (code.startsWith("AI_")) throw new PlanError(403, code, message);
+      throw new Error(`Yunora API 403: ${message}`);
+    }
+    throw new Error(`Yunora API ${status}: ${rawText}`);
+  };
+
+  const attemptFetchStream = async (idToken: string): Promise<{ ok: true; text: string } | { ok: false; status: number; rawText: string }> => {
+    const res = await fetch(`${YUNORA_BASE}/chat/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (!res.ok) {
+      const rawText = await res.text().catch(() => "");
+      return { ok: false, status: res.status, rawText };
+    }
+
+    const contentType = res.headers?.get?.("content-type") || "";
+    if (!contentType.includes("text/event-stream")) {
+      const rawText = await res.text().catch(() => "");
+      try {
+        const data = JSON.parse(rawText);
+        const clean = sanitizeTutorText(String(data?.reply || data?.response || ""));
+        if (clean) {
+          onChunk(clean);
+          emitQuotaUpdated();
+          return { ok: true, text: clean };
+        }
+      } catch {}
+      const clean = sanitizeTutorText(rawText);
+      if (clean) {
+        onChunk(clean);
+        emitQuotaUpdated();
+        return { ok: true, text: clean };
+      }
+      throw new Error("AI Tutor returned an empty response.");
+    }
+
+    const state = {
+      buffer: "",
+      fullText: "",
+      streamError: null as PlanError | Error | null,
+      emittedAny: false,
+    };
+
+    if (res.body && typeof res.body.getReader === "function") {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parseSseFrames(decoder.decode(value, { stream: true }), state, onChunk);
+      }
+      const tail = decoder.decode();
+      if (tail || state.buffer) {
+        parseSseFrames(`${tail}\n`, state, onChunk);
+      }
+    } else {
+      // Fallback when ReadableStream is unavailable (e.g. older RN engines)
+      const fullBody = await res.text();
+      parseSseFrames(`${fullBody}\n`, state, onChunk);
+    }
+
+    if (state.streamError && !state.emittedAny) {
+      throw state.streamError;
+    }
+
+    const finalClean = sanitizeTutorText(state.fullText);
+    if (!finalClean) {
+      throw new Error("AI Tutor returned an empty response.");
+    }
+    emitQuotaUpdated();
+    return { ok: true, text: finalClean };
+  };
+
+  // On React Native native (where fetch().body is often undefined), use XHR onprogress for true streaming
+  const isNativeWithoutStreams =
+    typeof navigator !== "undefined" &&
+    navigator.product === "ReactNative" &&
+    typeof XMLHttpRequest !== "undefined";
+
+  if (isNativeWithoutStreams) {
+    try {
+      const streamed = await new Promise<string>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        const state = {
+          buffer: "",
+          fullText: "",
+          streamError: null as PlanError | Error | null,
+          emittedAny: false,
+        };
+        let lastLen = 0;
+
+        xhr.open("POST", `${YUNORA_BASE}/chat/stream`);
+        xhr.setRequestHeader("Content-Type", "application/json");
+        xhr.setRequestHeader("Accept", "text/event-stream");
+        xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+
+        xhr.onprogress = () => {
+          if (xhr.status >= 400) return;
+          const text = xhr.responseText || "";
+          if (text.length <= lastLen) return;
+          const delta = text.slice(lastLen);
+          lastLen = text.length;
+          const ct = xhr.getResponseHeader("content-type") || "";
+          if (ct.includes("text/event-stream")) {
+            parseSseFrames(delta, state, onChunk);
+          }
+        };
+
+        xhr.onload = () => {
+          if (xhr.status >= 400) {
+            try {
+              handleHttpError(xhr.status, xhr.responseText || "");
+            } catch (e) {
+              reject(e);
+            }
+            return;
+          }
+          const ct = xhr.getResponseHeader("content-type") || "";
+          if (!ct.includes("text/event-stream")) {
+            try {
+              const data = JSON.parse(xhr.responseText || "{}");
+              const clean = sanitizeTutorText(String(data?.reply || data?.response || ""));
+              if (clean) {
+                onChunk(clean);
+                emitQuotaUpdated();
+                resolve(clean);
+                return;
+              }
+            } catch {}
+          }
+          const remaining = (xhr.responseText || "").slice(lastLen);
+          if (remaining || state.buffer) {
+            parseSseFrames(`${remaining}\n`, state, onChunk);
+          }
+          if (state.streamError && !state.emittedAny) {
+            reject(state.streamError);
+            return;
+          }
+          const finalClean = sanitizeTutorText(state.fullText);
+          if (!finalClean) {
+            reject(new Error("AI Tutor returned an empty response."));
+            return;
+          }
+          emitQuotaUpdated();
+          resolve(finalClean);
+        };
+
+        xhr.onerror = () => reject(new Error("Network error while streaming AI response."));
+        xhr.send(JSON.stringify(payload));
+      });
+      return streamed;
+    } catch (err: any) {
+      if (err instanceof PlanError || err?.status === 402 || err?.status === 403) {
+        throw err;
+      }
+      // Fall through to standard POST /chat fallback below
+    }
+  }
+
+  try {
+    let result = await attemptFetchStream(token);
+    if (!result.ok && result.status === 401) {
+      _yunoraToken = null;
+      const newToken = await getYunoraToken();
+      result = await attemptFetchStream(newToken);
+    }
+    if (result.ok) return result.text;
+
+    // If /chat/stream isn't deployed yet (404), gracefully fall back to POST /chat
+    if (result.status === 404 || result.status === 405) {
+      const text = await postTutorChat(payload);
+      onChunk(text);
+      return text;
+    }
+    handleHttpError(result.status, result.rawText);
+    return "";
+  } catch (err: any) {
+    if (err instanceof PlanError || err?.status === 402 || err?.status === 403) {
+      throw err;
+    }
+    const text = await postTutorChat(payload);
+    onChunk(text);
+    return text;
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1187,6 +1487,7 @@ export const eduApi = {
     chapterId?: string;
     topicId?: string;
     lang?: string;
+    langs?: string;
     limit?: number;
     difficulty?: string;
     random?: boolean;
@@ -1200,6 +1501,7 @@ export const eduApi = {
     if (filters.chapterId) params.chapterId = filters.chapterId;
     if (filters.topicId) params.topicId = filters.topicId;
     if (filters.lang && filters.lang !== "en") params.lang = filters.lang;
+    if (filters.langs) params.langs = filters.langs;
     if (filters.limit && filters.limit > 0) params.limit = String(filters.limit);
     if (filters.difficulty) params.difficulty = filters.difficulty;
     if (filters.random) params.random = "1";

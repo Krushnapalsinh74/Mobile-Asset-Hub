@@ -563,6 +563,117 @@ export const eduApi = {
       body: JSON.stringify(params),
     }).then((res) => ({ response: res.reply })),
 
+  chatStream: async (
+    params: {
+      message: string;
+      context?: string;
+      boardId?: string;
+      standardId?: string;
+      subjectId?: string;
+      chapterId?: string;
+      topicId?: string;
+    },
+    onChunk: (fullText: string) => void,
+  ): Promise<{ response: string }> => {
+    const unwrapReply = (raw: string): string => {
+      const t = String(raw || "").trim();
+      if (!t) return "";
+      if (t.startsWith("{") && t.endsWith("}")) {
+        try {
+          const obj = JSON.parse(t);
+          if (typeof obj?.reply === "string") return obj.reply.trim();
+          if (typeof obj?.response === "string") return obj.response.trim();
+        } catch {}
+      }
+      return t;
+    };
+
+    let token = await getYunoraToken();
+    const openStream = (idToken: string) =>
+      fetch(`${YUNORA_BASE}/chat/stream`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify(params),
+      });
+
+    try {
+      let res = await openStream(token);
+      if (res.status === 401) {
+        _yunoraToken = null;
+        token = await getYunoraToken();
+        res = await openStream(token);
+      }
+      if (!res.ok) {
+        const fallback = await eduApi.chat(params);
+        const clean = unwrapReply(fallback.response);
+        onChunk(clean);
+        return { response: clean };
+      }
+
+      const ct = res.headers.get("content-type") || "";
+      if (!ct.includes("text/event-stream") || !res.body) {
+        const raw = await res.text().catch(() => "");
+        let clean = "";
+        try {
+          const data = JSON.parse(raw);
+          clean = unwrapReply(data?.reply || data?.response || "");
+        } catch {
+          clean = unwrapReply(raw);
+        }
+        onChunk(clean);
+        return { response: clean };
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let fullText = "";
+      const processLines = (chunk: string) => {
+        buffer += chunk;
+        const lastNl = buffer.lastIndexOf("\n");
+        if (lastNl < 0) return;
+        const lines = buffer.slice(0, lastNl).split(/\r?\n/);
+        buffer = buffer.slice(lastNl + 1);
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("data:")) continue;
+          const payload = trimmed.slice(5).trim();
+          if (!payload || payload === "[DONE]") continue;
+          try {
+            const obj = JSON.parse(payload);
+            if (typeof obj?.delta === "string" && obj.delta) {
+              fullText += obj.delta;
+              onChunk(fullText);
+            }
+          } catch {}
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        processLines(decoder.decode(value, { stream: true }));
+      }
+      processLines(`${decoder.decode()}\n`);
+      const finalClean = unwrapReply(fullText);
+      if (!finalClean) {
+        const fallback = await eduApi.chat(params);
+        onChunk(fallback.response);
+        return fallback;
+      }
+      return { response: finalClean };
+    } catch {
+      const fallback = await eduApi.chat(params);
+      const clean = unwrapReply(fallback.response);
+      onChunk(clean);
+      return { response: clean };
+    }
+  },
+
   generateQuestions: (params: {
     board: string;
     standard: string;
@@ -621,10 +732,18 @@ export const eduApi = {
     chapterId: string;
     topicId?: string;
     lang?: string;
+    langs?: string;
+    limit?: number;
+    random?: boolean;
+    hideTotal?: boolean;
   }): Promise<Question[]> => {
     const params: Record<string, string> = { chapter: filters.chapterId };
     if (filters.topicId) params.topic = filters.topicId;
     if (filters.lang && filters.lang !== "en") params.lang = filters.lang;
+    if (filters.langs) params.langs = filters.langs;
+    if (filters.limit && filters.limit > 0) params.limit = String(filters.limit);
+    if (filters.random) params.random = "1";
+    if (filters.hideTotal) params.hideTotal = "1";
     return yunoraList<any>("/questions", params).then((items) => {
       // Deduplicate by question text before normalizing — the API can return
       // the same record multiple times (e.g. when the same question belongs

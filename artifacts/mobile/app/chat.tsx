@@ -853,6 +853,33 @@ Provide clear options for me to choose from, and embed the printable cheat sheet
     setMessages(nextMessages);
     setIsLoading(true);
 
+    const aiMsgId = `${Date.now() + 1}_a`;
+    const streamingPlaceholder: ChatMessage = {
+      id: aiMsgId,
+      role: 'assistant',
+      content: '',
+      timestamp: Date.now(),
+    };
+    const messagesWithPlaceholder = [streamingPlaceholder, ...nextMessages];
+    setMessages(messagesWithPlaceholder);
+
+    let lastStreamText = '';
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    const applyStreamText = (text: string) => {
+      lastStreamText = text;
+      setMessages((prev) =>
+        prev.map((m) => (m.id === aiMsgId ? { ...m, content: text } : m)),
+      );
+    };
+    const scheduleStreamText = (text: string) => {
+      lastStreamText = text;
+      if (flushTimer) return;
+      flushTimer = setTimeout(() => {
+        flushTimer = null;
+        applyStreamText(lastStreamText);
+      }, 40);
+    };
+
     try {
       const resolvedImageUrl = currentImg ? await resolveImageAsDataUrl(currentImg) : undefined;
       const promptToSend = text;
@@ -952,12 +979,25 @@ Provide clear options for me to choose from, and embed the printable cheat sheet
           recentTopics: recentMistakesTopics,
         },
         subscriptionPlan: isPremium ? 'Knowledge Park Pro Member' : 'Free Student Plan',
+        onChunk: (partialText) => {
+          // Hide typing indicator as soon as first character arrives
+          if (partialText.length > 0) {
+            setIsLoading(false);
+            scheduleStreamText(partialText);
+          }
+        },
       });
 
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+
+      const finalText = String(responseText || lastStreamText);
       const aiMsg: ChatMessage = {
-        id: `${Date.now()}_a`,
+        id: aiMsgId,
         role: 'assistant',
-        content: String(responseText),
+        content: finalText,
         timestamp: Date.now(),
       };
 
@@ -980,22 +1020,31 @@ Provide clear options for me to choose from, and embed the printable cheat sheet
       await AsyncStorage.setItem(ACTIVE_CHAT_KEY, JSON.stringify(sessionToSave)).catch(() => {});
       refreshAiStatus().catch(() => {});
     } catch (err: any) {
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
       console.error('AI Tutor chat error:', err);
       refreshAiStatus().catch(() => {});
-      const isPlanOrAdminBlock = err instanceof PlanError || (err?.code && String(err.code).startsWith('AI_'));
-      const isRateLimit = err?.message?.includes('429') || err?.message?.includes('rate limit');
-      const errorMsg: ChatMessage = {
-        id: `${Date.now()}_e`,
-        role: 'assistant',
-        content: isPlanOrAdminBlock
+      if (lastStreamText.trim().length > 0) {
+        applyStreamText(lastStreamText);
+      } else {
+        const isPlanOrAdminBlock = err instanceof PlanError || (err?.code && String(err.code).startsWith('AI_'));
+        const isRateLimit = err?.message?.includes('429') || err?.message?.includes('rate limit');
+        const errorText = isPlanOrAdminBlock
           ? `🔒 ${err.message}`
           : isRateLimit
             ? '⏳ The AI service is currently processing high student demand. Please wait a few seconds and tap send again.'
-            : 'I encountered a temporary connection issue communicating with the AI Tutor service. Please check your connection and tap send to try again.',
-        timestamp: Date.now(),
-      };
-      setMessages((prev) => [errorMsg, ...prev]);
+            : 'I encountered a temporary connection issue communicating with the AI Tutor service. Please check your connection and tap send to try again.';
+        setMessages((prev) =>
+          prev.map((m) => (m.id === aiMsgId ? { ...m, content: errorText, timestamp: Date.now() } : m)),
+        );
+      }
     } finally {
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
       setIsLoading(false);
     }
   };
@@ -1248,6 +1297,7 @@ Provide clear options for me to choose from, and embed the printable cheat sheet
           ) : null
         }
         renderItem={({ item }) => (
+        item.role === 'assistant' && !item.content ? null : (
         <View style={[styles.msgRow, item.role === 'user' ? styles.msgRowUser : styles.msgRowAI]}>
           {item.role === 'assistant' && (
             <View style={[styles.msgAvatar, { backgroundColor: '#C85C3E' }]}>
@@ -1289,6 +1339,7 @@ Provide clear options for me to choose from, and embed the printable cheat sheet
             />
           </View>
         </View>
+        )
         )}
       />
     );

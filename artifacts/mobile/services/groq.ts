@@ -2,7 +2,7 @@
  * AI Tutor Service for Knowledge Park
  * Routed securely through the authenticated backend AI gateway (/api/chat)
  */
-import { postTutorChat } from './api';
+import { postTutorChat, postTutorChatStream } from './api';
 
 export interface ChatMessageItem {
   id: string;
@@ -37,6 +37,7 @@ export interface GroqChatOptions {
     recentTopics: string[];
   };
   subscriptionPlan?: string;
+  onChunk?: (fullTextSoFar: string) => void;
 }
 
 // Backend handles active AI provider routing & fallback securely without exposing client keys
@@ -216,11 +217,15 @@ export async function sendGroqChat(options: GroqChatOptions): Promise<string> {
   }
 
   const hasImage = !!(options.imageUrl && options.imageUrl.startsWith('data:image/'));
-
-  return postTutorChat({
+  const reqPayload = {
     message: options.message,
     systemPrompt,
     history: sanitizedHistory,
     imageUrl: hasImage ? options.imageUrl : undefined,
-  });
+  };
+
+  if (options.onChunk) {
+    return postTutorChatStream(reqPayload, options.onChunk);
+  }
+  return postTutorChat(reqPayload);
 }
