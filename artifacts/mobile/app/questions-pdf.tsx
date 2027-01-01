@@ -527,13 +527,6 @@ function makeQuestionSheetHtml({
     : `<header class="examHeader"><div></div><div class="headerCenter">${institution.trim() ? `<div class="institution">${escapeHtml(institution.trim())}</div>` : ''}<h1 class="paperTitle">${escapeHtml(title)}</h1><div class="paperSubject">SUBJECT: ${escapeHtml(subject)}</div>${academicSession.trim() ? `<div class="academicSession">ACADEMIC SESSION: ${escapeHtml(academicSession.trim())}</div>` : ''}</div><div></div></header>`;
 
   const isTwoCol = columnLayout === 'double' && !isBilingualSideBySide;
-  const langLabelHtml = (code: string) => {
-    const found = LANGUAGES.find((l) => l.code === code);
-    return found ? `${found.name.toUpperCase()} (${found.native})` : code.toUpperCase();
-  };
-  const bilingualBannerHtml = isBilingualSideBySide && lang1 && lang2
-    ? `<div class="bilingualColBanner"><div class="biBannerLeft">${escapeHtml(langLabelHtml(lang1))}</div><div class="biBannerRight">${escapeHtml(langLabelHtml(lang2))}</div></div>`
-    : '';
 
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css"><style>
     @page{
@@ -613,9 +606,6 @@ function makeQuestionSheetHtml({
     .sectionMarks{text-align:right;font-size:10.5pt;font-weight:700;color:#000;white-space:nowrap}
     .subsectionHeading{margin:10px 0 8px;font-size:11pt;font-weight:700;font-style:italic;color:#111;break-after:avoid;page-break-after:avoid}
     .question{break-inside:avoid;page-break-inside:avoid;margin:0 0 14px}
-    .bilingualColBanner{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid #000;border-bottom:1.25px solid #000;margin-bottom:8px;font-size:9pt;font-weight:700;text-transform:uppercase;letter-spacing:0.4px;background:#f8f8f8}
-    .biBannerLeft{padding:4px 8px;text-align:center;border-right:0.9pt solid #111}
-    .biBannerRight{padding:4px 8px;text-align:center}
     .bilingualSplit{display:grid;grid-template-columns:1fr 1fr;border-bottom:0.5pt dashed #ccc;padding-bottom:8px;margin-bottom:9px;font-size:9.2pt;line-height:1.32}
     .biCol{min-width:0}
     .biColLeft{padding-right:4.5mm;border-right:0.9pt solid #111}
@@ -674,7 +664,7 @@ function makeQuestionSheetHtml({
     .solAns{font-weight:700;color:#000}
     .solBody{font-size:10pt;line-height:1.45;color:#111}
     .emptySol{color:#555;font-style:italic}
-  </style></head><body>${watermarkMarkup}<div class="sheetContainer">${headerHtml}${studentFieldsHtml}<table class="infoTable"><tbody><tr><td><span class="infoLabel">EXAMINATION:</span><span class="infoVal">${escapeHtml(examName.trim() || '—')}</span></td><td><span class="infoLabel">CLASS:</span><span class="infoVal">${escapeHtml(grade.trim() || '—')}</span></td><td><span class="infoLabel">TIME ALLOWED:</span><span class="infoVal">${escapeHtml(formattedDuration || '—')}</span></td><td><span class="infoLabel">MAXIMUM MARKS:</span><span class="infoVal">${totalPaperMarks}</span></td></tr></tbody></table>${instructionsHtml || '<div class="headerDividerBold"></div>'}${bilingualBannerHtml}<main class="paperBody${isTwoCol ? ' twoColumns' : ''}${isBilingualSideBySide ? ' bilingualSideBySide' : ''}">${questionBlocks}</main>${endSectionHtml}<footer class="screenFooter"><span>${escapeHtml(leftFooterText)}</span><span>${showPageNumbers ? 'Page 1' : ''}</span><span>${escapeHtml(rightFooterText)}</span></footer></div></body></html>`;
+  </style></head><body>${watermarkMarkup}<div class="sheetContainer">${headerHtml}${studentFieldsHtml}<table class="infoTable"><tbody><tr><td><span class="infoLabel">EXAMINATION:</span><span class="infoVal">${escapeHtml(examName.trim() || '—')}</span></td><td><span class="infoLabel">CLASS:</span><span class="infoVal">${escapeHtml(grade.trim() || '—')}</span></td><td><span class="infoLabel">TIME ALLOWED:</span><span class="infoVal">${escapeHtml(formattedDuration || '—')}</span></td><td><span class="infoLabel">MAXIMUM MARKS:</span><span class="infoVal">${totalPaperMarks}</span></td></tr></tbody></table>${instructionsHtml || '<div class="headerDividerBold"></div>'}<main class="paperBody${isTwoCol ? ' twoColumns' : ''}${isBilingualSideBySide ? ' bilingualSideBySide' : ''}">${questionBlocks}</main>${endSectionHtml}<footer class="screenFooter"><span>${escapeHtml(leftFooterText)}</span><span>${showPageNumbers ? 'Page 1' : ''}</span><span>${escapeHtml(rightFooterText)}</span></footer></div></body></html>`;
 }
 
 export default function QuestionsPdfScreen() {
