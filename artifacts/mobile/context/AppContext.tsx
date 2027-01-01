@@ -71,6 +71,12 @@ export interface PdfQuestionSnapshot {
   explanation?: string;
   marks?: number;
   chapterName?: string;
+  translations?: Record<string, {
+    question?: string;
+    options?: string[];
+    explanation?: string;
+    solution?: string;
+  }>;
 }
 
 export interface DownloadedPdfRecord {
@@ -81,6 +87,7 @@ export interface DownloadedPdfRecord {
   chapterName?: string;
   audienceMode?: 'student' | 'teacher';
   language?: string;
+  languages?: string[];
   questionCount: number;
   totalMarks?: number;
   answerKeyMode?: 'none' | 'key_end' | 'solutions_end' | 'inline';

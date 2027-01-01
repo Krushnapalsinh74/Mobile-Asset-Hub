@@ -1,7 +1,7 @@
 import { useApp } from '@/context/AppContext';
-import { eduApi, getId, normalizeYunoraQuestion } from '@/services/api';
-import type { Chapter, Question, Subject, Topic } from '@/services/api';
-import { getAllowedLanguages } from '@/services/translate';
+import { aiExtApi, eduApi, getId, normalizeYunoraQuestion } from '@/services/api';
+import type { Chapter, Question, QuestionTranslation, Subject, Topic } from '@/services/api';
+import { detectTextLanguage, getAllowedLanguages, LANGUAGES, translateText } from '@/services/translate';
 import { renderLatexToHtml } from '@/utils/latex';
 import { printHtmlOnWeb } from '@/utils/pdfExport';
 import { loadQuestions, saveQuestions } from '@/store/questionStore';
@@ -127,6 +127,34 @@ function getQuestionExplanation(q: PaperQuestion): string {
   return '';
 }
 
+function getLocalizedPaperFields(q: PaperQuestion, langCode?: string) {
+  const basePrompt = getQuestionPrompt(q);
+  const baseOpts = getQuestionOptions(q);
+  const baseAnswer = getQuestionAnswer(q);
+  const baseExpl = getQuestionExplanation(q);
+  if (!langCode || q?._editedText || q?._editedOptions) {
+    return { prompt: basePrompt, options: baseOpts, answer: baseAnswer, explanation: baseExpl };
+  }
+  const srcCode = detectTextLanguage(q?.question || '');
+  if (langCode === srcCode) {
+    return { prompt: basePrompt, options: baseOpts, answer: baseAnswer, explanation: baseExpl };
+  }
+  const tr = q?.translations?.[langCode];
+  if (!tr || !tr.question) {
+    return { prompt: basePrompt, options: baseOpts, answer: baseAnswer, explanation: baseExpl };
+  }
+  const trOpts = Array.isArray(tr.options) && tr.options.length === baseOpts.length
+    ? tr.options.map((o) => coerceTextValue(o))
+    : baseOpts;
+  const trExpl = coerceTextValue(tr.explanation ?? tr.solution).trim();
+  return {
+    prompt: coerceTextValue(tr.question) || basePrompt,
+    options: trOpts,
+    answer: baseAnswer,
+    explanation: trExpl || baseExpl,
+  };
+}
+
 function formatAnswer(question: PaperQuestion): string {
   const answer = getQuestionAnswer(question).trim();
   const options = getQuestionOptions(question);
@@ -209,6 +237,7 @@ function makeQuestionSheetHtml({
   footerRight,
   pageSize,
   columnLayout = 'single',
+  languages = [],
   showPageNumbers,
   showAnswerLines,
   questions,
@@ -239,6 +268,7 @@ function makeQuestionSheetHtml({
   footerRight: string;
   pageSize: 'A4' | 'Letter';
   columnLayout?: ColumnLayout;
+  languages?: string[];
   showPageNumbers: boolean;
   showAnswerLines: boolean;
   questions: PaperQuestion[];
@@ -246,43 +276,111 @@ function makeQuestionSheetHtml({
   marks: (question: PaperQuestion) => number;
   answerKeyMode: AnswerKeyMode;
 }): string {
-  const renderQuestion = (question: PaperQuestion, index: number) => {
-    const opts = getQuestionOptions(question);
-    let optionsHtml = '';
-    if (opts.length > 0) {
-      const cleanedOpts = opts.map((opt) => cleanOptionText(opt));
-      const maxLen = Math.max(...cleanedOpts.map((o) => o.length), 0);
-      const hasMultiLineOrBlock = cleanedOpts.some((o) => o.includes('\n') || o.includes('$$') || o.includes('\\['));
-      const gridClass = !hasMultiLineOrBlock && maxLen <= 18
+  const cleanLangs = Array.from(new Set(languages.map((l) => l.trim()).filter(Boolean))).slice(0, 2);
+  const isBilingual = cleanLangs.length === 2;
+  const isBilingualSideBySide = isBilingual && columnLayout === 'double';
+  const lang1 = cleanLangs[0];
+  const lang2 = cleanLangs[1];
+
+  const renderOptionsBlock = (opts: string[], compactTwoCol = false) => {
+    if (!opts.length) return '';
+    const cleanedOpts = opts.map((opt) => cleanOptionText(opt));
+    const maxLen = Math.max(...cleanedOpts.map((o) => o.length), 0);
+    const hasMultiLineOrBlock = cleanedOpts.some((o) => o.includes('\n') || o.includes('$$') || o.includes('\\['));
+    const gridClass = compactTwoCol
+      ? (!hasMultiLineOrBlock && maxLen <= 34 ? 'optionsGrid2' : 'optionsGrid1')
+      : !hasMultiLineOrBlock && maxLen <= 18
         ? 'optionsGrid4'
         : !hasMultiLineOrBlock && maxLen <= 44
           ? 'optionsGrid2'
           : 'optionsGrid1';
-      optionsHtml = `<div class="optionsGrid ${gridClass}">${cleanedOpts
-        .map((optText, optIdx) => {
-          const letter = String.fromCharCode(65 + optIdx);
-          return `<div class="optionCell"><span class="optionLabel">(${letter})</span><span class="optionText">${renderTextHtml(optText)}</span></div>`;
-        })
-        .join('')}</div>`;
-    }
-    const resolvedAnswer = formatAnswer(question);
-    const answer = answerKeyMode === 'inline' && resolvedAnswer
-      ? `<div class="inlineAnswer"><strong>Correct Answer:</strong> ${renderTextHtml(resolvedAnswer)}</div>`
-      : '';
-    const explanationText = getQuestionExplanation(question);
-    const explanation = answerKeyMode === 'inline' && explanationText
-      ? `<div class="inlineExplanation"><strong>Explanation:</strong> ${renderTextHtml(explanationText)}</div>`
-      : '';
+    return `<div class="optionsGrid ${gridClass}">${cleanedOpts
+      .map((optText, optIdx) => {
+        const letter = String.fromCharCode(65 + optIdx);
+        return `<div class="optionCell"><span class="optionLabel">(${letter})</span><span class="optionText">${renderTextHtml(optText)}</span></div>`;
+      })
+      .join('')}</div>`;
+  };
+
+  const renderQuestion = (question: PaperQuestion, index: number) => {
     const manualImage = question._imageDataUrl
       ? `<img class="diagramImage" src="${escapeHtml(question._imageDataUrl)}" alt="Diagram">`
       : '';
     const m = marks(question);
+
+    if (isBilingualSideBySide && lang1 && lang2) {
+      const f1 = getLocalizedPaperFields(question, lang1);
+      const f2 = getLocalizedPaperFields(question, lang2);
+      const opts1 = renderOptionsBlock(f1.options, true);
+      const opts2 = renderOptionsBlock(f2.options, true);
+      const resolvedAnswer = formatAnswer(question);
+      const ansHtml = answerKeyMode === 'inline' && resolvedAnswer
+        ? `<div class="inlineAnswer"><strong>Ans:</strong> ${renderTextHtml(resolvedAnswer)}</div>`
+        : '';
+      const exp1 = answerKeyMode === 'inline' && f1.explanation
+        ? `<div class="inlineExplanation"><strong>Explanation:</strong> ${renderTextHtml(f1.explanation)}</div>`
+        : '';
+      const exp2 = answerKeyMode === 'inline' && f2.explanation
+        ? `<div class="inlineExplanation">${renderTextHtml(f2.explanation)}</div>`
+        : '';
+      const lineCount = Math.min(Math.max(2, Math.round(m || 2)), 4);
+      const answerSpace =
+        answerKeyMode !== 'inline' && showAnswerLines && f1.options.length === 0
+          ? `<div class="answerLines">${'<div class="answerWriteLine"></div>'.repeat(lineCount)}</div>`
+          : '';
+      const sharedDiagram = `${manualImage}${formatDiagram(question)}`;
+      return `<article class="question bilingualSplit">
+        <div class="biCol biColLeft">
+          <div class="promptRow"><span class="qNum">${index + 1}.</span><div class="qText">${renderTextHtml(f1.prompt)}</div><span></span></div>
+          ${sharedDiagram}${opts1}${answerSpace}${ansHtml}${exp1}
+        </div>
+        <div class="biCol biColRight">
+          <div class="promptRow"><span class="qNum">${index + 1}.</span><div class="qText">${renderTextHtml(f2.prompt)}</div><span class="qMarks">[${m} mark${m === 1 ? '' : 's'}]</span></div>
+          ${opts2}${answerSpace}${ansHtml}${exp2}
+        </div>
+      </article>`;
+    }
+
+    if (isBilingual && lang1 && lang2) {
+      const f1 = getLocalizedPaperFields(question, lang1);
+      const f2 = getLocalizedPaperFields(question, lang2);
+      const samePrompt = f1.prompt.trim() === f2.prompt.trim();
+      const opts1 = renderOptionsBlock(f1.options, false);
+      const sameOpts = f1.options.length === f2.options.length && f1.options.every((o, i) => cleanOptionText(o) === cleanOptionText(f2.options[i]));
+      const opts2 = !sameOpts ? renderOptionsBlock(f2.options, false) : '';
+      const resolvedAnswer = formatAnswer(question);
+      const answer = answerKeyMode === 'inline' && resolvedAnswer
+        ? `<div class="inlineAnswer"><strong>Correct Answer:</strong> ${renderTextHtml(resolvedAnswer)}</div>`
+        : '';
+      const explanation = answerKeyMode === 'inline' && f1.explanation
+        ? `<div class="inlineExplanation"><strong>Explanation:</strong> ${renderTextHtml(f1.explanation)}${f2.explanation && f2.explanation.trim() !== f1.explanation.trim() ? `<div style="margin-top:4px;border-top:1px dashed #ccc;padding-top:4px;">${renderTextHtml(f2.explanation)}</div>` : ''}</div>`
+        : '';
+      const lineCount = Math.min(Math.max(2, Math.round(m || 2)), 5);
+      const answerSpace =
+        answerKeyMode !== 'inline' && showAnswerLines && f1.options.length === 0
+          ? `<div class="answerLines">${'<div class="answerWriteLine"></div>'.repeat(lineCount)}</div>`
+          : '';
+      return `<article class="question">
+        <div class="promptRow"><span class="qNum">${index + 1}.</span><div class="qText">${renderTextHtml(f1.prompt)}${!samePrompt ? `<div class="biStackedSecond">${renderTextHtml(f2.prompt)}</div>` : ''}</div><span class="qMarks">[${m} mark${m === 1 ? '' : 's'}]</span></div>
+        ${manualImage}${formatDiagram(question)}${opts1}${opts2 ? `<div class="biStackedOpts">${opts2}</div>` : ''}${answerSpace}${answer}${explanation}
+      </article>`;
+    }
+
+    const single = getLocalizedPaperFields(question, lang1);
+    const optionsHtml = renderOptionsBlock(single.options, columnLayout === 'double');
+    const resolvedAnswer = formatAnswer(question);
+    const answer = answerKeyMode === 'inline' && resolvedAnswer
+      ? `<div class="inlineAnswer"><strong>Correct Answer:</strong> ${renderTextHtml(resolvedAnswer)}</div>`
+      : '';
+    const explanation = answerKeyMode === 'inline' && single.explanation
+      ? `<div class="inlineExplanation"><strong>Explanation:</strong> ${renderTextHtml(single.explanation)}</div>`
+      : '';
     const lineCount = Math.min(Math.max(2, Math.round(m || 2)), 5);
     const answerSpace =
-      answerKeyMode !== 'inline' && showAnswerLines && opts.length === 0
+      answerKeyMode !== 'inline' && showAnswerLines && single.options.length === 0
         ? `<div class="answerLines">${'<div class="answerWriteLine"></div>'.repeat(lineCount)}</div>`
         : '';
-    return `<article class="question"><div class="promptRow"><span class="qNum">${index + 1}.</span><div class="qText">${renderTextHtml(getQuestionPrompt(question))}</div><span class="qMarks">[${m} mark${m === 1 ? '' : 's'}]</span></div>${manualImage}${formatDiagram(question)}${optionsHtml}${answerSpace}${answer}${explanation}</article>`;
+    return `<article class="question"><div class="promptRow"><span class="qNum">${index + 1}.</span><div class="qText">${renderTextHtml(single.prompt)}</div><span class="qMarks">[${m} mark${m === 1 ? '' : 's'}]</span></div>${manualImage}${formatDiagram(question)}${optionsHtml}${answerSpace}${answer}${explanation}</article>`;
   };
 
   let questionNumber = 0;
@@ -428,12 +526,19 @@ function makeQuestionSheetHtml({
         : `<header class="examHeader"><div class="headerLogoBox"><img class="logo" src="${escapeHtml(institutionLogo)}" alt="Institution logo"></div><div class="headerCenter">${institution.trim() ? `<div class="institution">${escapeHtml(institution.trim())}</div>` : ''}<h1 class="paperTitle">${escapeHtml(title)}</h1><div class="paperSubject">SUBJECT: ${escapeHtml(subject)}</div>${academicSession.trim() ? `<div class="academicSession">ACADEMIC SESSION: ${escapeHtml(academicSession.trim())}</div>` : ''}</div><div></div></header>`
     : `<header class="examHeader"><div></div><div class="headerCenter">${institution.trim() ? `<div class="institution">${escapeHtml(institution.trim())}</div>` : ''}<h1 class="paperTitle">${escapeHtml(title)}</h1><div class="paperSubject">SUBJECT: ${escapeHtml(subject)}</div>${academicSession.trim() ? `<div class="academicSession">ACADEMIC SESSION: ${escapeHtml(academicSession.trim())}</div>` : ''}</div><div></div></header>`;
 
-  const isTwoCol = columnLayout === 'double';
+  const isTwoCol = columnLayout === 'double' && !isBilingualSideBySide;
+  const langLabelHtml = (code: string) => {
+    const found = LANGUAGES.find((l) => l.code === code);
+    return found ? `${found.name.toUpperCase()} (${found.native})` : code.toUpperCase();
+  };
+  const bilingualBannerHtml = isBilingualSideBySide && lang1 && lang2
+    ? `<div class="bilingualColBanner"><div class="biBannerLeft">${escapeHtml(langLabelHtml(lang1))}</div><div class="biBannerRight">${escapeHtml(langLabelHtml(lang2))}</div></div>`
+    : '';
 
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css"><style>
     @page{
       size:${pageSize} portrait;
-      margin:${isTwoCol ? '13mm 10mm 15mm 10mm' : '18mm 14mm 18mm 14mm'};
+      margin:${(isTwoCol || isBilingualSideBySide) ? '13mm 10mm 15mm 10mm' : '18mm 14mm 18mm 14mm'};
       @top-left{content:"${cssTitle}";font-family:"Times New Roman",Times,Georgia,serif;font-size:8.5pt;color:#444;border-bottom:0.75pt solid #888;padding-bottom:3pt;vertical-align:bottom}
       @top-center{content:" ";border-bottom:0.75pt solid #888;padding-bottom:3pt}
       @top-right{content:"${cssSubject}";font-family:"Times New Roman",Times,Georgia,serif;font-size:8.5pt;color:#444;border-bottom:0.75pt solid #888;padding-bottom:3pt;vertical-align:bottom}
@@ -450,10 +555,10 @@ function makeQuestionSheetHtml({
     *{box-sizing:border-box}
     html,body{margin:0;padding:0;background:#ffffff;color:#000000;-webkit-print-color-adjust:exact;print-color-adjust:exact}
     body{font-family:"Times New Roman",Times,"Noto Serif",Georgia,serif;font-size:11pt;line-height:1.45}
-    .sheetContainer{position:relative;z-index:1;max-width:${isTwoCol ? '196mm' : '190mm'};margin:0 auto}
+    .sheetContainer{position:relative;z-index:1;max-width:${(isTwoCol || isBilingualSideBySide) ? '196mm' : '190mm'};margin:0 auto}
     @media screen{
       body{padding:14px 16px 28px;background:#f5f5f5}
-      .sheetContainer{background:#ffffff;border:1px solid #d4d4d4;padding:${isTwoCol ? '13mm 10mm 14mm' : '18mm 14mm 16mm'};box-shadow:0 2px 10px rgba(0,0,0,0.06)}
+      .sheetContainer{background:#ffffff;border:1px solid #d4d4d4;padding:${(isTwoCol || isBilingualSideBySide) ? '13mm 10mm 14mm' : '18mm 14mm 16mm'};box-shadow:0 2px 10px rgba(0,0,0,0.06)}
     }
     .watermarkLayer{position:fixed;inset:0;z-index:50;pointer-events:none;user-select:none;overflow:hidden;opacity:${clampedWmOpacity}}
     .watermarkDiagonal{display:flex;align-items:center;justify-content:center}
@@ -508,6 +613,24 @@ function makeQuestionSheetHtml({
     .sectionMarks{text-align:right;font-size:10.5pt;font-weight:700;color:#000;white-space:nowrap}
     .subsectionHeading{margin:10px 0 8px;font-size:11pt;font-weight:700;font-style:italic;color:#111;break-after:avoid;page-break-after:avoid}
     .question{break-inside:avoid;page-break-inside:avoid;margin:0 0 14px}
+    .bilingualColBanner{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid #000;border-bottom:1.25px solid #000;margin-bottom:8px;font-size:9pt;font-weight:700;text-transform:uppercase;letter-spacing:0.4px;background:#f8f8f8}
+    .biBannerLeft{padding:4px 8px;text-align:center;border-right:0.9pt solid #111}
+    .biBannerRight{padding:4px 8px;text-align:center}
+    .bilingualSplit{display:grid;grid-template-columns:1fr 1fr;border-bottom:0.5pt dashed #ccc;padding-bottom:8px;margin-bottom:9px;font-size:9.2pt;line-height:1.32}
+    .biCol{min-width:0}
+    .biColLeft{padding-right:4.5mm;border-right:0.9pt solid #111}
+    .biColRight{padding-left:4.5mm}
+    .bilingualSplit .promptRow{grid-template-columns:20px 1fr auto;gap:4px}
+    .bilingualSplit .qMarks{margin-left:5px;font-size:8.5pt}
+    .bilingualSplit .optionsGrid{margin:4px 0 1px 20px;gap:3px 8px}
+    .bilingualSplit .optionCell{font-size:8.8pt;line-height:1.28;gap:3px}
+    .bilingualSplit .inlineAnswer,.bilingualSplit .inlineExplanation{margin:4px 0 0 20px;padding:4px 7px;font-size:8.4pt;line-height:1.3}
+    .bilingualSplit .diagram{margin:4px 0 2px 20px;padding:4px 6px;font-size:8pt}
+    .bilingualSplit .diagramImage{max-height:130px;max-width:95%;margin:4px auto}
+    .bilingualSplit .mdTable{font-size:8pt !important}
+    .bilingualSplit .mdTable th,.bilingualSplit .mdTable td{padding:2.5px 4px !important}
+    .biStackedSecond{margin-top:4px;padding-top:4px;border-top:0.6pt dashed #bbb;color:#111}
+    .biStackedOpts{margin-top:3px;padding-top:3px;border-top:0.5pt dotted #ddd}
     .promptRow{display:grid;grid-template-columns:26px 1fr auto;gap:6px;align-items:baseline}
     .qNum{font-weight:700;color:#000;white-space:nowrap}
     .qText{color:#000;font-weight:400;text-align:left;min-width:0;word-wrap:break-word}
@@ -551,7 +674,7 @@ function makeQuestionSheetHtml({
     .solAns{font-weight:700;color:#000}
     .solBody{font-size:10pt;line-height:1.45;color:#111}
     .emptySol{color:#555;font-style:italic}
-  </style></head><body>${watermarkMarkup}<div class="sheetContainer">${headerHtml}${studentFieldsHtml}<table class="infoTable"><tbody><tr><td><span class="infoLabel">EXAMINATION:</span><span class="infoVal">${escapeHtml(examName.trim() || '—')}</span></td><td><span class="infoLabel">CLASS:</span><span class="infoVal">${escapeHtml(grade.trim() || '—')}</span></td><td><span class="infoLabel">TIME ALLOWED:</span><span class="infoVal">${escapeHtml(formattedDuration || '—')}</span></td><td><span class="infoLabel">MAXIMUM MARKS:</span><span class="infoVal">${totalPaperMarks}</span></td></tr></tbody></table>${instructionsHtml || '<div class="headerDividerBold"></div>'}<main class="paperBody${isTwoCol ? ' twoColumns' : ''}">${questionBlocks}</main>${endSectionHtml}<footer class="screenFooter"><span>${escapeHtml(leftFooterText)}</span><span>${showPageNumbers ? 'Page 1' : ''}</span><span>${escapeHtml(rightFooterText)}</span></footer></div></body></html>`;
+  </style></head><body>${watermarkMarkup}<div class="sheetContainer">${headerHtml}${studentFieldsHtml}<table class="infoTable"><tbody><tr><td><span class="infoLabel">EXAMINATION:</span><span class="infoVal">${escapeHtml(examName.trim() || '—')}</span></td><td><span class="infoLabel">CLASS:</span><span class="infoVal">${escapeHtml(grade.trim() || '—')}</span></td><td><span class="infoLabel">TIME ALLOWED:</span><span class="infoVal">${escapeHtml(formattedDuration || '—')}</span></td><td><span class="infoLabel">MAXIMUM MARKS:</span><span class="infoVal">${totalPaperMarks}</span></td></tr></tbody></table>${instructionsHtml || '<div class="headerDividerBold"></div>'}${bilingualBannerHtml}<main class="paperBody${isTwoCol ? ' twoColumns' : ''}${isBilingualSideBySide ? ' bilingualSideBySide' : ''}">${questionBlocks}</main>${endSectionHtml}<footer class="screenFooter"><span>${escapeHtml(leftFooterText)}</span><span>${showPageNumbers ? 'Page 1' : ''}</span><span>${escapeHtml(rightFooterText)}</span></footer></div></body></html>`;
 }
 
 export default function QuestionsPdfScreen() {
@@ -601,16 +724,26 @@ export default function QuestionsPdfScreen() {
   const isWideScreen = windowWidth >= 1000;
   const [audienceMode, setAudienceMode] = useState<'student' | 'teacher'>('student');
   const [mode, setMode] = useState<BuildMode>('chapter');
-  const [selectedLanguage, setSelectedLanguage] = useState<string>(() =>
-    paramLang && availableLanguages.some((l) => l.code === paramLang)
+  const [selectedLanguages, setSelectedLanguages] = useState<string[]>(() => {
+    const initial = paramLang && availableLanguages.some((l) => l.code === paramLang)
       ? paramLang
-      : (availableLanguages[0]?.code ?? 'en'),
-  );
+      : (availableLanguages[0]?.code ?? 'en');
+    return [initial];
+  });
   useEffect(() => {
-    if (!availableLanguages.some((l) => l.code === selectedLanguage)) {
-      setSelectedLanguage(availableLanguages[0]?.code ?? 'en');
-    }
-  }, [availableLanguages, selectedLanguage]);
+    const allowedCodes = new Set(availableLanguages.map((l) => l.code));
+    setSelectedLanguages((prev) => {
+      const next = prev.filter((c) => allowedCodes.has(c)).slice(0, 2);
+      if (next.length > 0) return next.length === prev.length ? prev : next;
+      return [availableLanguages[0]?.code ?? 'en'];
+    });
+  }, [availableLanguages]);
+  const selectedLanguage = selectedLanguages[0] ?? 'en';
+  const secondaryLanguage = selectedLanguages.length === 2 ? selectedLanguages[1]! : '';
+  const isBilingualPdf = selectedLanguages.length === 2;
+  const [bilingualTrByKey, setBilingualTrByKey] = useState<Record<string, Record<string, QuestionTranslation>>>({});
+  const [translatingBilingual, setTranslatingBilingual] = useState(false);
+  const translatingBilingualKeysRef = useRef<Set<string>>(new Set());
   const [selectedSubjectIds, setSelectedSubjectIds] = useState<string[]>([]);
   const [selectedChapterKeys, setSelectedChapterKeys] = useState<string[]>([]);
   const [showChaptersList, setShowChaptersList] = useState(false);
@@ -1156,7 +1289,8 @@ export default function QuestionsPdfScreen() {
         subjectId: uniqueSubjectIds.length ? uniqueSubjectIds.join(',') : undefined,
         chapterId: uniqueChapterIds.length ? uniqueChapterIds.join(',') : undefined,
         topicId: uniqueTopicIds.length ? uniqueTopicIds.join(',') : undefined,
-        lang: selectedLanguage,
+        lang: isBilingualPdf ? 'en' : selectedLanguage,
+        langs: selectedLanguages.join(','),
         limit: requestedTotal,
         difficulty: diffParam,
         random: useRandom,
@@ -1405,10 +1539,143 @@ export default function QuestionsPdfScreen() {
     return difficultyFilteredQuestions.slice(0, effectiveLimit);
   }, [mode, difficultyFilteredQuestions, questionCount, shuffleSeed, questionSource, bankQuestionsList.length]);
 
-  const paperQuestions = useMemo(() => {
+  const basePaperQuestions = useMemo(() => {
     if (sectionsActive) return customPaperQuestions;
     return autoPaperQuestions;
   }, [sectionsActive, customPaperQuestions, autoPaperQuestions]);
+
+  const paperQuestions = useMemo(() => {
+    if (!Object.keys(bilingualTrByKey).length) return basePaperQuestions;
+    return basePaperQuestions.map((q) => {
+      const extra = bilingualTrByKey[q._key];
+      if (!extra) return q;
+      return {
+        ...q,
+        translations: {
+          ...(q.translations ?? {}),
+          ...extra,
+        },
+      };
+    });
+  }, [basePaperQuestions, bilingualTrByKey]);
+
+  const pdfLangsKey = selectedLanguages.join(',');
+  useEffect(() => {
+    const langs = pdfLangsKey ? pdfLangsKey.split(',').filter(Boolean) : [];
+    if (langs.length < 2 || !basePaperQuestions.length) return;
+
+    const missingByLang: Record<string, PaperQuestion[]> = {};
+    for (const q of basePaperQuestions) {
+      const srcLang = detectTextLanguage(q.question || '');
+      for (const code of langs) {
+        if (code === srcLang) continue;
+        const existing = q.translations?.[code]?.question || bilingualTrByKey[q._key]?.[code]?.question;
+        const hasDistinct = Boolean(existing && existing.trim() && existing.trim() !== q.question.trim());
+        const cacheKey = `${q._key}::${code}`;
+        if (!hasDistinct && !translatingBilingualKeysRef.current.has(cacheKey)) {
+          translatingBilingualKeysRef.current.add(cacheKey);
+          (missingByLang[code] ??= []).push(q);
+        }
+      }
+    }
+
+    const entries = Object.entries(missingByLang);
+    if (entries.length === 0) return;
+
+    let cancelled = false;
+    setTranslatingBilingual(true);
+
+    (async () => {
+      try {
+        for (const [code, missingQs] of entries) {
+          const CHUNK = 6;
+          for (let i = 0; i < missingQs.length; i += CHUNK) {
+            if (cancelled) return;
+            const slice = missingQs.slice(i, i + CHUNK);
+            const payload = slice.map((qItem) => ({
+              id: qItem.id,
+              question: qItem.question,
+              options: (qItem.options ?? []).map((optText, oi) => ({
+                id: String.fromCharCode(65 + oi),
+                text: coerceTextValue(optText),
+              })),
+              explanation: qItem.explanation ?? qItem.solution ?? '',
+            }));
+
+            let resolved: Array<QuestionTranslation | null> = slice.map(() => null);
+            try {
+              const res = await aiExtApi.batchTranslateQuestions(payload, code);
+              const list = Array.isArray(res?.questions) ? res.questions : [];
+              if (list.length === slice.length) {
+                resolved = list.map((r: any, rIdx: number) => {
+                  const tr = r?.translations?.[code];
+                  const orig = slice[rIdx]!;
+                  const trQ = String(tr?.question || '').trim();
+                  if (!trQ || trQ === orig.question.trim()) return null;
+                  const origOpts = orig.options ?? [];
+                  const rawOpts = Array.isArray(tr?.options) ? tr.options : [];
+                  const trOpts = rawOpts.length === origOpts.length
+                    ? rawOpts.map((o: any) => (typeof o === 'string' ? o : String(o?.text ?? '')))
+                    : origOpts;
+                  return {
+                    question: trQ,
+                    options: trOpts,
+                    explanation: String(tr?.explanation || orig.explanation || orig.solution || '').trim(),
+                  };
+                });
+              }
+            } catch {}
+
+            // Fallback via translateText for any missing item
+            const finalPairs = await Promise.all(
+              slice.map(async (orig, rIdx) => {
+                if (resolved[rIdx]) return { key: orig._key, tr: resolved[rIdx]! };
+                try {
+                  const srcLang = detectTextLanguage(orig.question || '');
+                  const [tQ, tOpts, tExpl] = await Promise.all([
+                    translateText(orig.question, code, undefined, srcLang),
+                    Promise.all((orig.options ?? []).map((o) => translateText(coerceTextValue(o), code, undefined, srcLang))),
+                    orig.explanation || orig.solution
+                      ? translateText(coerceTextValue(orig.explanation || orig.solution), code, undefined, srcLang)
+                      : Promise.resolve(''),
+                  ]);
+                  return {
+                    key: orig._key,
+                    tr: {
+                      question: tQ || orig.question,
+                      options: tOpts,
+                      explanation: tExpl || coerceTextValue(orig.explanation || orig.solution),
+                    },
+                  };
+                } catch {
+                  return null;
+                }
+              })
+            );
+
+            if (cancelled) return;
+            setBilingualTrByKey((prev) => {
+              const next = { ...prev };
+              for (const item of finalPairs) {
+                if (!item) continue;
+                next[item.key] = {
+                  ...(next[item.key] ?? {}),
+                  [code]: item.tr,
+                };
+              }
+              return next;
+            });
+          }
+        }
+      } finally {
+        if (!cancelled) setTranslatingBilingual(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfLangsKey, basePaperQuestions]);
 
   const poolForSectionAssignment = mode === 'custom' ? allQuestions : autoPaperQuestions;
 
@@ -2127,15 +2394,35 @@ export default function QuestionsPdfScreen() {
   const renderQuestionPreviewCard = (question: PaperQuestion, index: number, isCustomReview?: boolean, sectionId?: string) => {
     const isEditing = editingQuestionKey === question._key;
     const isSelected = selectedPaperKeys.includes(question._key);
-    const currentPrompt = editedQuestionByKey[question._key] ?? question.question;
-    const currentOptions = editedOptionsByKey[question._key] ?? question.options ?? [];
-    const currentAnswer = editedAnswerByKey[question._key] ?? question.answer ?? '';
-    const currentExplanation = editedExplanationByKey[question._key] ?? question.explanation ?? question.solution ?? '';
+    const fPrimary = getLocalizedPaperFields(question, selectedLanguage);
+    const fSecondary = isBilingualPdf && secondaryLanguage
+      ? getLocalizedPaperFields(question, secondaryLanguage)
+      : null;
+    const currentPrompt = editedQuestionByKey[question._key] ?? fPrimary.prompt;
+    const currentOptions = editedOptionsByKey[question._key] ?? fPrimary.options;
+    const currentAnswer = editedAnswerByKey[question._key] ?? fPrimary.answer;
+    const currentExplanation = editedExplanationByKey[question._key] ?? fPrimary.explanation;
     const resolvedAnswer = formatAnswer({
       ...question,
       _editedAnswer: currentAnswer,
       _editedOptions: currentOptions,
     });
+    const showBilingualSplitPreview = Boolean(
+      !isEditing &&
+      isBilingualPdf &&
+      columnLayout === 'double' &&
+      !isCompactMobile &&
+      fSecondary
+    );
+    const showBilingualStackedPreview = Boolean(
+      !isEditing &&
+      isBilingualPdf &&
+      fSecondary &&
+      !showBilingualSplitPreview &&
+      fSecondary.prompt.trim() !== currentPrompt.trim()
+    );
+    const lang1Meta = LANGUAGES.find((l) => l.code === selectedLanguage);
+    const lang2Meta = secondaryLanguage ? LANGUAGES.find((l) => l.code === secondaryLanguage) : null;
 
     return (
       <View key={question._key} style={[styles.previewCard, isSelected && styles.previewCardSelected]}>
@@ -2311,10 +2598,94 @@ export default function QuestionsPdfScreen() {
               </Pressable>
             </View>
           </View>
+        ) : showBilingualSplitPreview && fSecondary ? (
+          <View style={styles.bilingualPreviewGrid}>
+            <View style={styles.bilingualPreviewColLeft}>
+              <Text style={styles.bilingualPreviewLangTag}>{lang1Meta?.native || selectedLanguage.toUpperCase()}</Text>
+              <View style={styles.questionDisplayBlock}>
+                <View style={styles.mathTextContainer}>
+                  <MathText text={currentPrompt} style={styles.previewQuestionMath} />
+                </View>
+                <Pressable
+                  style={styles.editQuestionToggle}
+                  onPress={() => setEditingQuestionKey(question._key)}
+                  accessibilityLabel="Edit question prompt, options and explanation"
+                >
+                  <Ionicons name="pencil" size={12} color="#C85C3E" />
+                </Pressable>
+              </View>
+              {question._imageDataUrl ? <Image source={{ uri: question._imageDataUrl }} style={styles.manualImagePreview} resizeMode="contain" /> : null}
+              {currentOptions.length > 0 && (
+                <View style={styles.optionsList}>
+                  {currentOptions.map((option, optionIndex) => (
+                    <View key={`${question._key}-l1-opt-${optionIndex}`} style={styles.optionItemRow}>
+                      <Text style={styles.optionLetterText}>({String.fromCharCode(65 + optionIndex)})</Text>
+                      <View style={styles.optionContentWrap}>
+                        <MathText text={cleanOptionText(option)} style={styles.optionMathText} />
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              )}
+              {answerKeyMode === 'inline' && resolvedAnswer ? (
+                <View style={styles.keyPreview}>
+                  <View style={styles.answerRow}>
+                    <Text style={styles.keyLabel}>Ans:</Text>
+                    <View style={styles.answerMathWrap}><MathText text={resolvedAnswer} style={styles.keyText} /></View>
+                  </View>
+                  {currentExplanation ? (
+                    <View style={styles.explanationRow}>
+                      <View style={styles.explanationMathWrap}><MathText text={currentExplanation} style={styles.explanationText} /></View>
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+
+            <View style={styles.bilingualPreviewDividerV} />
+
+            <View style={styles.bilingualPreviewColRight}>
+              <Text style={[styles.bilingualPreviewLangTag, { color: '#6B7280' }]}>{lang2Meta?.native || secondaryLanguage.toUpperCase()}</Text>
+              <View style={styles.mathTextContainer}>
+                <MathText text={fSecondary.prompt} style={styles.previewQuestionMath} />
+              </View>
+              {fSecondary.options.length > 0 && (
+                <View style={styles.optionsList}>
+                  {fSecondary.options.map((option, optionIndex) => (
+                    <View key={`${question._key}-l2-opt-${optionIndex}`} style={styles.optionItemRow}>
+                      <Text style={styles.optionLetterText}>({String.fromCharCode(65 + optionIndex)})</Text>
+                      <View style={styles.optionContentWrap}>
+                        <MathText text={cleanOptionText(option)} style={styles.optionMathText} />
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              )}
+              {answerKeyMode === 'inline' && resolvedAnswer ? (
+                <View style={styles.keyPreview}>
+                  <View style={styles.answerRow}>
+                    <Text style={styles.keyLabel}>Ans:</Text>
+                    <View style={styles.answerMathWrap}><MathText text={resolvedAnswer} style={styles.keyText} /></View>
+                  </View>
+                  {fSecondary.explanation ? (
+                    <View style={styles.explanationRow}>
+                      <View style={styles.explanationMathWrap}><MathText text={fSecondary.explanation} style={styles.explanationText} /></View>
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+          </View>
         ) : (
           <View style={styles.questionDisplayBlock}>
             <View style={styles.mathTextContainer}>
               <MathText text={currentPrompt} style={styles.previewQuestionMath} />
+              {showBilingualStackedPreview && fSecondary && (
+                <View style={{ marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: '#EDE4DA' }}>
+                  <Text style={[styles.bilingualPreviewLangTag, { color: '#6B7280', marginBottom: 2 }]}>{lang2Meta?.native || secondaryLanguage.toUpperCase()}</Text>
+                  <MathText text={fSecondary.prompt} style={styles.previewQuestionMath} />
+                </View>
+              )}
             </View>
             <Pressable
               style={styles.editQuestionToggle}
@@ -2327,22 +2698,28 @@ export default function QuestionsPdfScreen() {
           </View>
         )}
 
-        {question._imageDataUrl ? <Image source={{ uri: question._imageDataUrl }} style={styles.manualImagePreview} resizeMode="contain" /> : null}
+        {!showBilingualSplitPreview && question._imageDataUrl ? <Image source={{ uri: question._imageDataUrl }} style={styles.manualImagePreview} resizeMode="contain" /> : null}
 
-        {!isEditing && currentOptions.length > 0 && (
+        {!isEditing && !showBilingualSplitPreview && currentOptions.length > 0 && (
           <View style={styles.optionsList}>
-            {currentOptions.map((option, optionIndex) => (
-              <View key={`${question._key}-option-${optionIndex}`} style={styles.optionItemRow}>
-                <Text style={styles.optionLetterText}>({String.fromCharCode(65 + optionIndex)})</Text>
-                <View style={styles.optionContentWrap}>
-                  <MathText text={cleanOptionText(option)} style={styles.optionMathText} />
+            {currentOptions.map((option, optionIndex) => {
+              const secOpt = showBilingualStackedPreview && fSecondary ? fSecondary.options[optionIndex] : '';
+              return (
+                <View key={`${question._key}-option-${optionIndex}`} style={styles.optionItemRow}>
+                  <Text style={styles.optionLetterText}>({String.fromCharCode(65 + optionIndex)})</Text>
+                  <View style={styles.optionContentWrap}>
+                    <MathText text={cleanOptionText(option)} style={styles.optionMathText} />
+                    {secOpt && cleanOptionText(secOpt) !== cleanOptionText(option) ? (
+                      <MathText text={cleanOptionText(secOpt)} style={[styles.optionMathText, { color: '#6B7280', fontSize: 11 }]} />
+                    ) : null}
+                  </View>
                 </View>
-              </View>
-            ))}
+              );
+            })}
           </View>
         )}
 
-        {!isEditing && answerKeyMode !== 'inline' && showAnswerLines && currentOptions.length === 0 && (
+        {!isEditing && !showBilingualSplitPreview && answerKeyMode !== 'inline' && showAnswerLines && currentOptions.length === 0 && (
           <View style={styles.sheetAnswerLinesWrap}>
             {Array.from({ length: Math.min(Math.max(2, Math.round(getMarks(question) || 2)), 4) }).map((_, lineIdx) => (
               <View key={`${question._key}-line-${lineIdx}`} style={styles.sheetAnswerLine} />
@@ -2350,7 +2727,7 @@ export default function QuestionsPdfScreen() {
           </View>
         )}
 
-        {!isEditing && answerKeyMode === 'inline' && (
+        {!isEditing && !showBilingualSplitPreview && answerKeyMode === 'inline' && (
           <View style={styles.keyPreview}>
             {resolvedAnswer && (
               <View style={styles.answerRow}>
@@ -2424,6 +2801,7 @@ export default function QuestionsPdfScreen() {
       footerRight,
       pageSize,
       columnLayout,
+      languages: selectedLanguages,
       showPageNumbers,
       showAnswerLines: isStudent ? false : showAnswerLines,
       questions: paperQuestions.map((question) => ({
@@ -2462,21 +2840,26 @@ export default function QuestionsPdfScreen() {
         subjectName: paperSubject.trim() || subjectName,
         chapterName: chapterSummary || undefined,
         audienceMode,
-        language: selectedLanguage,
+        language: selectedLanguages.join(','),
+        languages: selectedLanguages,
         questionCount: paperQuestions.length,
         totalMarks,
         answerKeyMode,
         columnLayout,
         timestamp: Date.now(),
-        questions: paperQuestions.map((q) => ({
-          question: editedQuestionByKey[q._key] ?? getQuestionPrompt(q),
-          options: editedOptionsByKey[q._key] ?? getQuestionOptions(q),
-          answer: editedAnswerByKey[q._key] ?? getQuestionAnswer(q),
-          solution: q.solution,
-          explanation: editedExplanationByKey[q._key] ?? getQuestionExplanation(q),
-          marks: getMarks(q),
-          chapterName: q._chapterName,
-        })),
+        questions: paperQuestions.map((q) => {
+          const f1 = getLocalizedPaperFields(q, selectedLanguage);
+          return {
+            question: editedQuestionByKey[q._key] ?? f1.prompt,
+            options: editedOptionsByKey[q._key] ?? f1.options,
+            answer: editedAnswerByKey[q._key] ?? f1.answer,
+            solution: q.solution,
+            explanation: editedExplanationByKey[q._key] ?? f1.explanation,
+            marks: getMarks(q),
+            chapterName: q._chapterName,
+            ...(q.translations ? { translations: q.translations } : {}),
+          };
+        }),
       }).catch(() => {});
 
       if (Platform.OS === 'web') {
@@ -2516,7 +2899,7 @@ export default function QuestionsPdfScreen() {
     isCustomReview?: boolean,
     sectionId?: string,
   ) => {
-    if (columnLayout === 'double' && !isCompactMobile && items.length > 1) {
+    if (columnLayout === 'double' && !isBilingualPdf && !isCompactMobile && items.length > 1) {
       const mid = Math.ceil(items.length / 2);
       const leftItems = items.slice(0, mid);
       const rightItems = items.slice(mid);
@@ -2727,12 +3110,14 @@ export default function QuestionsPdfScreen() {
                   <Text style={styles.sectionTitle}>1. Question Selection</Text>
                 </View>
 
-                {/* Language selector */}
+                {/* Language selector (supports 1 or 2 languages) */}
                 <View style={{ marginBottom: 14 }}>
-                  <Text style={styles.fieldLabel}>Question Language</Text>
+                  <Text style={styles.fieldLabel}>
+                    Question Language {availableLanguages.length > 1 ? '(Select 1 or 2 for Side-by-Side)' : ''}
+                  </Text>
                   <View style={[styles.chipRow, { flexWrap: 'wrap', gap: 8, marginTop: 6 }]}>
                     {availableLanguages.map((lang) => {
-                      const isSelected = selectedLanguage === lang.code;
+                      const isSelected = selectedLanguages.includes(lang.code);
                       return (
                         <Pressable
                           key={lang.code}
@@ -2742,13 +3127,25 @@ export default function QuestionsPdfScreen() {
                             { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12 },
                           ]}
                           onPress={() => {
-                            setSelectedLanguage(lang.code);
+                            setSelectedLanguages((prev) => {
+                              let next: string[];
+                              if (prev.includes(lang.code)) {
+                                if (prev.length <= 1) return prev;
+                                next = prev.filter((c) => c !== lang.code);
+                              } else if (prev.length >= 2) {
+                                next = [prev[1]!, lang.code];
+                              } else {
+                                next = [...prev, lang.code];
+                              }
+                              if (next.length === 2) setColumnLayout('double');
+                              return next;
+                            });
                             if (lang.code !== 'en' && questionSource === 'generated') {
                               setQuestionSource('bank');
                             }
                             if (hasLoadedBank) setBankFiltersDirty(true);
                           }}
-                          accessibilityLabel={`Select ${lang.name} questions`}
+                          accessibilityLabel={`Toggle ${lang.name} questions`}
                         >
                           <Text style={[
                             styles.subsectionChipText,
@@ -2765,7 +3162,34 @@ export default function QuestionsPdfScreen() {
                         </Pressable>
                       );
                     })}
+                    {availableLanguages.length === 2 && (
+                      <Pressable
+                        style={[
+                          styles.subsectionChip,
+                          selectedLanguages.length === 2 && styles.subsectionChipActive,
+                          { paddingHorizontal: 12 },
+                        ]}
+                        onPress={() => {
+                          setSelectedLanguages(availableLanguages.map((l) => l.code));
+                          setColumnLayout('double');
+                          if (hasLoadedBank) setBankFiltersDirty(true);
+                        }}
+                      >
+                        <Text style={[
+                          styles.subsectionChipText,
+                          selectedLanguages.length === 2 && styles.subsectionChipTextActive,
+                          { fontWeight: '700' },
+                        ]}>
+                          Both (2)
+                        </Text>
+                      </Pressable>
+                    )}
                   </View>
+                  {translatingBilingual && (
+                    <Text style={[styles.helperText, { color: '#C85C3E', marginTop: 4 }]}>
+                      Preparing 2nd language translations…
+                    </Text>
+                  )}
                 </View>
 
                 <Text style={styles.fieldLabel}>Paper Generation Mode</Text>
@@ -4204,12 +4628,16 @@ export default function QuestionsPdfScreen() {
                 <View style={styles.inlineControl}>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.fieldLabel}>Column Layout</Text>
-                    <Text style={styles.helperText}>2 columns adds a middle line to fit more Qs per page</Text>
+                    <Text style={styles.helperText}>
+                      {isBilingualPdf
+                        ? '2 Columns places Language 1 on left and Language 2 on right with a middle line'
+                        : '2 columns adds a middle line to fit more Qs per page'}
+                    </Text>
                   </View>
                   <View style={styles.chipRow}>
                     {([
-                      { id: 'single', label: '1 Column' },
-                      { id: 'double', label: '2 Columns' },
+                      { id: 'single', label: isBilingualPdf ? '1 Col (Stacked)' : '1 Column' },
+                      { id: 'double', label: isBilingualPdf ? '2 Cols (Side-by-Side)' : '2 Columns' },
                     ] as const).map((col) => (
                       <Pressable
                         key={col.id}
@@ -4701,7 +5129,9 @@ export default function QuestionsPdfScreen() {
                   <View style={styles.twoColPreviewBanner}>
                     <Ionicons name="pause-outline" size={13} color="#C85C3E" />
                     <Text style={styles.twoColPreviewBannerText}>
-                      2-Column Layout Active · Center divider line applied in PDF (~20 Qs/page)
+                      {isBilingualPdf
+                        ? `Bilingual 2-Column Active · Left: ${LANGUAGES.find((l) => l.code === selectedLanguage)?.native || selectedLanguage.toUpperCase()} | Right: ${LANGUAGES.find((l) => l.code === secondaryLanguage)?.native || secondaryLanguage.toUpperCase()}${translatingBilingual ? ' (Translating…)' : ''}`
+                        : '2-Column Layout Active · Center divider line applied in PDF (~20 Qs/page)'}
                     </Text>
                   </View>
                 )}
@@ -5413,4 +5843,9 @@ const styles = StyleSheet.create({
   previewTwoColWrap: { flexDirection: 'row', alignItems: 'stretch', gap: 10 },
   previewColHalf: { flex: 1, minWidth: 0, gap: 6 },
   previewColDivider: { width: 1, backgroundColor: '#111111', marginVertical: 4 },
+  bilingualPreviewGrid: { flexDirection: 'row', alignItems: 'stretch', gap: 10, marginTop: 4 },
+  bilingualPreviewColLeft: { flex: 1, minWidth: 0 },
+  bilingualPreviewColRight: { flex: 1, minWidth: 0 },
+  bilingualPreviewDividerV: { width: 1, backgroundColor: '#111111' },
+  bilingualPreviewLangTag: { fontSize: 10, fontWeight: '800', color: '#C85C3E', textTransform: 'uppercase', letterSpacing: 0.4, marginBottom: 4 },
 });
