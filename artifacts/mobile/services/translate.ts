@@ -74,8 +74,23 @@ function splitIntoChunks(text: string, maxLen: number): string[] {
   return chunks;
 }
 
-async function translateChunk(text: string, targetLang: string): Promise<string> {
-  const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=en|${targetLang}`;
+export function detectTextLanguage(text: string): string {
+  const txt = String(text || '');
+  if (/[\u0A80-\u0AFF]/.test(txt)) return 'gu';
+  if (/[\u0900-\u097F]/.test(txt)) return 'hi';
+  if (/[\u0980-\u09FF]/.test(txt)) return 'bn';
+  if (/[\u0B80-\u0BFF]/.test(txt)) return 'ta';
+  if (/[\u0C00-\u0C7F]/.test(txt)) return 'te';
+  if (/[\u0C80-\u0CFF]/.test(txt)) return 'kn';
+  if (/[\u0D00-\u0D7F]/.test(txt)) return 'ml';
+  if (/[\u0A00-\u0A7F]/.test(txt)) return 'pa';
+  if (/[\u0600-\u06FF]/.test(txt)) return 'ur';
+  return 'en';
+}
+
+async function translateChunk(text: string, targetLang: string, sourceLang = 'en'): Promise<string> {
+  if (!text.trim() || sourceLang === targetLang) return text;
+  const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(sourceLang)}|${encodeURIComponent(targetLang)}`;
   const res = await fetch(url);
   const data = await res.json();
   const translated: string = data?.responseData?.translatedText ?? text;
@@ -86,16 +101,29 @@ export async function translateText(
   text: string,
   targetLang: string,
   onProgress?: (pct: number) => void,
+  sourceLang?: string,
 ): Promise<string> {
-  if (!text || targetLang === 'en') return text;
+  if (!text) return text;
+  const resolvedSource = (sourceLang || detectTextLanguage(text)).trim().toLowerCase();
+  const resolvedTarget = String(targetLang || 'en').trim().toLowerCase();
+  if (!resolvedTarget || resolvedSource === resolvedTarget) return text;
 
-  const chunks = splitIntoChunks(text, 450);
+  const protectedBlocks: string[] = [];
+  const safeText = String(text).replace(
+    /<diagram\b[\s\S]*?<\/diagram>|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\$[^$\r\n]+?\$|\\\([\s\S]*?\\\)/gi,
+    (match) => {
+      const idx = protectedBlocks.push(match) - 1;
+      return `[[BL_${idx}]]`;
+    }
+  );
+
+  const chunks = splitIntoChunks(safeText, 450);
   const results: string[] = new Array(chunks.length);
 
   const BATCH = 3;
   for (let i = 0; i < chunks.length; i += BATCH) {
     const batch = chunks.slice(i, i + BATCH);
-    const translated = await Promise.all(batch.map((c) => translateChunk(c, targetLang)));
+    const translated = await Promise.all(batch.map((c) => translateChunk(c, resolvedTarget, resolvedSource)));
     translated.forEach((t, j) => { results[i + j] = t; });
     onProgress?.(Math.min(100, Math.round(((i + BATCH) / chunks.length) * 100)));
     if (i + BATCH < chunks.length) {
@@ -103,5 +131,7 @@ export async function translateText(
     }
   }
 
-  return results.join(' ');
+  return results
+    .join(' ')
+    .replace(/\[\[\s*BL_(\d+)\s*\]\]/gi, (_, idx) => protectedBlocks[Number(idx)] ?? '');
 }

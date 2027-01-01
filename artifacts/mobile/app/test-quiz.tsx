@@ -3,7 +3,7 @@ import type { MistakeQuestion, SavedQuestion, TestQuestionSnapshot } from '@/con
 import DiagramView from '@/components/DiagramView';
 import MathText from '@/components/MathText';
 import { useColors } from '@/hooks/useColors';
-import { eduApi } from '@/services/api';
+import { aiExtApi, eduApi } from '@/services/api';
 import type { Question } from '@/services/api';
 import { clearQuestions, loadQuestions, saveQuestions } from '@/store/questionStore';
 import { Ionicons } from '@expo/vector-icons';
@@ -22,7 +22,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { LANGUAGES } from '@/services/translate';
+import { detectTextLanguage, LANGUAGES, translateText } from '@/services/translate';
 
 const OPTION_LABELS = ['A', 'B', 'C', 'D', 'E'];
 const APP_NAME = 'Knowledge Park';
@@ -139,7 +139,7 @@ export default function TestQuizScreen() {
     };
   }, []);
 
-  const [questions] = useState<Question[]>(() => {
+  const [questions, setQuestions] = useState<Question[]>(() => {
     // Primary: load from in-memory store via sessionId (avoids URL length limits)
     if (sessionId) {
       const stored = loadQuestions(sessionId);
@@ -153,6 +153,142 @@ export default function TestQuizScreen() {
       return Array.isArray(parsed) ? parsed : [];
     } catch { return []; }
   });
+
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const questionsRef = useRef(questions);
+  questionsRef.current = questions;
+  const translatingKeysRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const [translatingCurrent, setTranslatingCurrent] = useState(false);
+
+  const quizLangKey = quizLangs.join(',');
+  useEffect(() => {
+    const targetLangs = quizLangKey ? quizLangKey.split(',').filter(Boolean) : [];
+    const currentQuestions = questionsRef.current;
+    if (!currentQuestions.length || targetLangs.length === 0) return;
+
+    const windowEnd = Math.min(currentQuestions.length, currentIndex + 4);
+    const missingByLang: Record<string, number[]> = {};
+    for (let idx = currentIndex; idx < windowEnd; idx++) {
+      const item = currentQuestions[idx];
+      if (!item) continue;
+      const srcLang = detectTextLanguage(item.question);
+      for (const langCode of targetLangs) {
+        if (langCode === srcLang) continue;
+        const hasTr = Boolean(
+          item.translations?.[langCode]?.question?.trim() &&
+          item.translations[langCode]!.question!.trim() !== item.question.trim()
+        );
+        const cacheKey = `${idx}:${langCode}`;
+        if (!hasTr && !translatingKeysRef.current.has(cacheKey)) {
+          translatingKeysRef.current.add(cacheKey);
+          (missingByLang[langCode] ??= []).push(idx);
+        }
+      }
+    }
+
+    const langEntries = Object.entries(missingByLang);
+    if (langEntries.length === 0) return;
+
+    const affectsCurrent = langEntries.some(([, idxs]) => idxs.includes(currentIndex));
+    if (affectsCurrent) setTranslatingCurrent(true);
+
+    Promise.all(
+      langEntries.map(async ([langCode, indices]) => {
+        const snapshot = questionsRef.current;
+        const payload = indices.map((qi) => {
+          const qItem = snapshot[qi]!;
+          return {
+            id: qItem.id,
+            question: qItem.question,
+            options: (qItem.options ?? []).map((optText, oi) => ({
+              id: String.fromCharCode(65 + oi),
+              text: String(optText || ''),
+            })),
+            explanation: qItem.solution || qItem.explanation || '',
+          };
+        });
+
+        let resolvedList: Array<{ question: string; options: string[]; explanation?: string }> | null = null;
+        try {
+          const batchRes = await aiExtApi.batchTranslateQuestions(payload, langCode);
+          const rawList = Array.isArray(batchRes?.questions) ? batchRes.questions : [];
+          if (rawList.length === indices.length) {
+            resolvedList = rawList.map((r: any, rIdx: number) => {
+              const tr = r?.translations?.[langCode];
+              const orig = snapshot[indices[rIdx]!]!;
+              const trQuestion = String(tr?.question || '').trim();
+              const rawOpts = Array.isArray(tr?.options) ? tr.options : [];
+              const trOpts = rawOpts.length === (orig.options?.length ?? 0)
+                ? rawOpts.map((o: any) => (typeof o === 'string' ? o : String(o?.text ?? '')))
+                : (orig.options ?? []);
+              return {
+                question: trQuestion && trQuestion !== orig.question.trim() ? trQuestion : orig.question,
+                options: trOpts,
+                explanation: String(tr?.explanation || orig.solution || orig.explanation || '').trim(),
+              };
+            });
+          }
+        } catch {}
+
+        const finalized = await Promise.all(
+          indices.map(async (qi, rIdx) => {
+            const orig = snapshot[qi]!;
+            const srcLang = detectTextLanguage(orig.question);
+            const candidate = resolvedList?.[rIdx];
+            if (candidate && candidate.question.trim() && candidate.question.trim() !== orig.question.trim()) {
+              return { qi, entry: candidate };
+            }
+            try {
+              const [tQ, tOpts, tSol] = await Promise.all([
+                translateText(orig.question, langCode, undefined, srcLang),
+                Promise.all((orig.options ?? []).map((o) => translateText(String(o || ''), langCode, undefined, srcLang))),
+                orig.solution || orig.explanation
+                  ? translateText(String(orig.solution || orig.explanation), langCode, undefined, srcLang)
+                  : Promise.resolve(''),
+              ]);
+              return {
+                qi,
+                entry: {
+                  question: tQ || orig.question,
+                  options: tOpts,
+                  explanation: tSol || orig.solution || orig.explanation || '',
+                },
+              };
+            } catch {
+              return null;
+            }
+          })
+        );
+
+        if (!mountedRef.current) return;
+        setQuestions((prev) => {
+          const next = [...prev];
+          let changed = false;
+          for (const item of finalized) {
+            if (!item) continue;
+            const cur = next[item.qi];
+            if (!cur) continue;
+            next[item.qi] = {
+              ...cur,
+              translations: {
+                ...(cur.translations ?? {}),
+                [langCode]: item.entry,
+              },
+            };
+            changed = true;
+          }
+          return changed ? next : prev;
+        });
+      })
+    ).finally(() => {
+      if (mountedRef.current && affectsCurrent) setTranslatingCurrent(false);
+    });
+  }, [currentIndex, questions.length, quizLangKey]);
 
   useEffect(() => {
     return () => {
@@ -172,7 +308,6 @@ export default function TestQuizScreen() {
     : Number.isFinite(parsedCustomMinutes) && parsedCustomMinutes > 0
       ? parsedCustomMinutes * 60
       : questions.length * 90;
-  const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -1017,7 +1152,7 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
         style={[
           styles.quizHeader,
           isMobile && styles.quizHeaderCompact,
-          { paddingTop: insets.top + (Platform.OS === 'web' ? 67 : 0) + (isMobile ? 6 : 10) },
+          { paddingTop: insets.top + (isMobile ? 8 : 12) },
         ]}
       >
         <View style={styles.quizHeaderBlob1} />
@@ -1025,19 +1160,27 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
 
         <View style={styles.quizHeaderRow}>
           <Pressable
-            style={[styles.qCloseBtn, isMobile && { width: 34, height: 34, borderRadius: 11 }]}
+            style={[styles.qCloseBtn, isMobile && { width: 32, height: 32, borderRadius: 10 }]}
             onPress={handleBack}
           >
             <Ionicons name="close" size={isMobile ? 16 : 18} color="#FFFFFF" />
           </Pressable>
 
           <View style={styles.qHeaderCenter}>
-            <Text style={styles.qHeaderTitle} numberOfLines={1}>
-              {APP_NAME}
-            </Text>
-            <Text style={styles.qHeaderSub}>
-              Question {currentIndex + 1} of {questions.length}
-            </Text>
+            {isMobile ? (
+              <Text style={styles.qHeaderTitle} numberOfLines={1}>
+                Q {currentIndex + 1}/{questions.length} · {APP_NAME}
+              </Text>
+            ) : (
+              <>
+                <Text style={styles.qHeaderTitle} numberOfLines={1}>
+                  {APP_NAME}
+                </Text>
+                <Text style={styles.qHeaderSub}>
+                  Question {currentIndex + 1} of {questions.length}
+                </Text>
+              </>
+            )}
           </View>
 
           <View style={[styles.qTimerPill, { backgroundColor: isLowTime ? '#DC2626' : 'rgba(255,255,255,0.2)' }]}>
@@ -1116,11 +1259,12 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
       )}
 
       <ScrollView
+        style={{ flex: 1 }}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.quizScroll,
-          isMobile && isBilingual && styles.quizScrollCompact,
-          { paddingBottom: (isMobile ? 160 : 200) + insets.bottom },
+          isMobile && styles.quizScrollCompact,
+          { paddingBottom: 20 },
         ]}
       >
         {/* Question card */}
@@ -1140,6 +1284,7 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
                 <View style={[styles.mcqPill, { backgroundColor: '#F6DFD2' }]}>
                   <Text style={[styles.mcqPillText, { color: '#C85C3E', fontWeight: '700' }]}>
                     {showBothLangs ? `${primaryMeta.short} + ${secondaryMeta.short}` : getLangDisplay(activeLangView).name}
+                    {translatingCurrent ? ' · Translating…' : ''}
                   </Text>
                 </View>
               )}
@@ -1298,54 +1443,64 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
         )}
       </ScrollView>
 
-      {/* ── FIXED BOTTOM ── */}
+      {/* ── COMPACT SINGLE-ROW BOTTOM NAV ── */}
       <View style={[styles.bottomNav, {
         backgroundColor: colors.background,
         borderTopColor: colors.border,
-        paddingBottom: insets.bottom + (Platform.OS === 'web' ? 24 : 0) + 8,
+        paddingBottom: insets.bottom + (isMobile ? 8 : 10),
       }]}>
-        <View style={styles.bottomNavTopRow}>
-          <Pressable
-            style={[
-              styles.reviewToggleBtn,
-              { borderColor: colors.border, backgroundColor: colors.card },
-              markedForReview.has(currentIndex) && { backgroundColor: '#F3E8FF', borderColor: '#D8B4FE' }
-            ]}
-            onPress={() => {
-              Haptics.selectionAsync();
-              setMarkedForReview(prev => {
-                const next = new Set(prev);
-                if (next.has(currentIndex)) next.delete(currentIndex);
-                else next.add(currentIndex);
-                return next;
-              });
-            }}
-          >
-            <Ionicons name="flag" size={14} color={markedForReview.has(currentIndex) ? '#9333EA' : colors.mutedForeground} />
-            <Text style={[styles.reviewToggleText, { color: markedForReview.has(currentIndex) ? '#9333EA' : colors.mutedForeground }]}>
-              {markedForReview.has(currentIndex) ? 'Marked for Review' : 'Mark for Review'}
-            </Text>
-          </Pressable>
-
-          <Pressable
-            style={[styles.gridBtn, { backgroundColor: '#F6DFD2', borderColor: '#C7D2FE' }]}
-            onPress={() => { Haptics.selectionAsync(); setShowGrid(true); }}
-          >
-            <Ionicons name="grid" size={14} color="#C85C3E" />
-            <Text style={styles.gridBtnText}>Question Grid</Text>
-          </Pressable>
-        </View>
-
         <View style={styles.bottomNavMainRow}>
            {/* Previous button */}
            <Pressable
-             style={[styles.navBtnPrev, { opacity: currentIndex === 0 ? 0.4 : 1, backgroundColor: colors.muted, borderColor: colors.border }]}
+             style={[styles.navBtnPrev, isMobile && styles.navBtnCompact, { opacity: currentIndex === 0 ? 0.4 : 1, backgroundColor: colors.muted, borderColor: colors.border }]}
              onPress={() => { if (currentIndex > 0) { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setCurrentIndex(i => i - 1); } }}
              disabled={currentIndex === 0}
+             accessibilityLabel="Previous question"
            >
-             <Ionicons name="chevron-back" size={20} color={colors.text} />
+             <Ionicons name="chevron-back" size={18} color={colors.text} />
            </Pressable>
-           
+
+           {/* Mark for Review compact toggle */}
+           <Pressable
+             style={[
+               styles.navIconActionBtn,
+               isMobile && styles.navBtnCompact,
+               { borderColor: colors.border, backgroundColor: colors.card },
+               markedForReview.has(currentIndex) && { backgroundColor: '#F3E8FF', borderColor: '#D8B4FE' },
+             ]}
+             onPress={() => {
+               Haptics.selectionAsync();
+               setMarkedForReview(prev => {
+                 const next = new Set(prev);
+                 if (next.has(currentIndex)) next.delete(currentIndex);
+                 else next.add(currentIndex);
+                 return next;
+               });
+             }}
+             accessibilityLabel={markedForReview.has(currentIndex) ? 'Marked for Review' : 'Mark for Review'}
+           >
+             <Ionicons name="flag" size={15} color={markedForReview.has(currentIndex) ? '#9333EA' : colors.mutedForeground} />
+             {!isMobile && (
+               <Text style={[styles.reviewToggleText, { color: markedForReview.has(currentIndex) ? '#9333EA' : colors.mutedForeground }]}>
+                 {markedForReview.has(currentIndex) ? 'Marked' : 'Review'}
+               </Text>
+             )}
+           </Pressable>
+
+           {/* Question Grid compact button */}
+           <Pressable
+             style={[
+               styles.navIconActionBtn,
+               isMobile && styles.navBtnCompact,
+               { backgroundColor: '#F6DFD2', borderColor: '#F1C6B2' },
+             ]}
+             onPress={() => { Haptics.selectionAsync(); setShowGrid(true); }}
+             accessibilityLabel="Question Grid"
+           >
+             <Ionicons name="grid" size={15} color="#C85C3E" />
+             {!isMobile && <Text style={styles.gridBtnText}>Grid</Text>}
+           </Pressable>
+
            {/* Next/Submit Button */}
            <View style={{ flex: 1 }}>
               {isLastQ ? (
@@ -1358,10 +1513,10 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
                     colors={['#4F936C', '#4F936C']}
                     start={{ x: 0, y: 0 }}
                     end={{ x: 1, y: 0 }}
-                    style={styles.nextBtnGrad}
+                    style={[styles.nextBtnGrad, isMobile && { height: 42 }]}
                   >
-                    <Ionicons name="checkmark-circle" size={18} color="#FFFFFF" />
-                    <Text style={styles.nextBtnText}>Submit Test</Text>
+                    <Ionicons name="checkmark-circle" size={17} color="#FFFFFF" />
+                    <Text style={[styles.nextBtnText, isMobile && { fontSize: 14 }]}>Submit Test</Text>
                   </LinearGradient>
                 </Pressable>
               ) : (
@@ -1373,10 +1528,10 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
                     colors={['#C85C3E', '#C85C3E']}
                     start={{ x: 0, y: 0 }}
                     end={{ x: 1, y: 0 }}
-                    style={styles.nextBtnGrad}
+                    style={[styles.nextBtnGrad, isMobile && { height: 42 }]}
                   >
-                    <Text style={styles.nextBtnText}>Save & Next</Text>
-                    <Ionicons name="chevron-forward" size={18} color="#FFFFFF" />
+                    <Text style={[styles.nextBtnText, isMobile && { fontSize: 14 }]}>Save & Next</Text>
+                    <Ionicons name="chevron-forward" size={17} color="#FFFFFF" />
                   </LinearGradient>
                 </Pressable>
               )}
@@ -1602,15 +1757,15 @@ const styles = StyleSheet.create({
 
   /* ── Bilingual Switcher ── */
   langSwitcherBar: {
-    flexDirection: 'row', alignItems: 'center', gap: 8,
-    paddingHorizontal: 12, paddingVertical: 8,
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    paddingHorizontal: 10, paddingVertical: 5,
     borderBottomWidth: 1,
   },
   langSwitcherTab: {
-    flex: 1, paddingVertical: 6, paddingHorizontal: 10,
-    borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center',
+    flex: 1, paddingVertical: 4, paddingHorizontal: 8,
+    borderRadius: 8, borderWidth: 1, alignItems: 'center', justifyContent: 'center',
   },
-  langSwitcherTabText: { fontSize: 12, fontWeight: '700' },
+  langSwitcherTabText: { fontSize: 11.5, fontWeight: '700' },
 
   /* ── Quiz scroll ── */
   quizScroll: { padding: 16, gap: 12 },
@@ -1672,29 +1827,35 @@ const styles = StyleSheet.create({
 
   /* ── Bottom nav ── */
   bottomNav: {
-    position: 'absolute', bottom: 0, left: 0, right: 0,
-    paddingHorizontal: 16, paddingTop: 12, borderTopWidth: 1, gap: 12,
+    paddingHorizontal: 12, paddingTop: 8, borderTopWidth: 1,
   },
   bottomNavTopRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 10 },
   reviewToggleBtn: {
     flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
     gap: 6, paddingVertical: 10, borderRadius: 12, borderWidth: 1,
   },
-  reviewToggleText: { fontSize: 13, fontWeight: '700' },
+  reviewToggleText: { fontSize: 12, fontWeight: '700' },
   gridBtn: {
     flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
     gap: 6, paddingVertical: 10, borderRadius: 12, borderWidth: 1,
   },
-  gridBtnText: { fontSize: 13, fontWeight: '700', color: '#C85C3E' },
-  bottomNavMainRow: { flexDirection: 'row', gap: 10 },
+  gridBtnText: { fontSize: 12, fontWeight: '700', color: '#C85C3E' },
+  bottomNavMainRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   navBtnPrev: {
-    width: 50, height: 50, borderRadius: 16, borderWidth: 1,
+    width: 46, height: 46, borderRadius: 13, borderWidth: 1,
     alignItems: 'center', justifyContent: 'center',
   },
-  nextBtn: { flex: 1, borderRadius: 16, overflow: 'hidden' },
+  navIconActionBtn: {
+    height: 46, paddingHorizontal: 12, borderRadius: 13, borderWidth: 1,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5,
+  },
+  navBtnCompact: {
+    width: 42, height: 42, paddingHorizontal: 0, borderRadius: 12,
+  },
+  nextBtn: { flex: 1, borderRadius: 13, overflow: 'hidden' },
   nextBtnGrad: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
-    height: 50,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    height: 46,
   },
   nextBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
 
