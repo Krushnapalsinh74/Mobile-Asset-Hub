@@ -1,6 +1,7 @@
 import { BottomTabBar, BOTTOM_TAB_INNER_HEIGHT } from '@/components/BottomTabBar';
 import { DesktopHeaderNav } from '@/components/DesktopHeaderNav';
 import MathText from '@/components/MathText';
+import ReportQuestionModal, { type ReportQuestionTarget } from '@/components/ReportQuestionModal';
 import {
   useApp,
   type DownloadedPdfRecord,
@@ -79,6 +80,8 @@ export default function HistoryScreen() {
   const [selectedExam, setSelectedExam] = useState<TestResult | null>(null);
   const [selectedPdf, setSelectedPdf] = useState<DownloadedPdfRecord | null>(null);
   const [reviewLangIdx, setReviewLangIdx] = useState<number>(0);
+  const [reportTarget, setReportTarget] = useState<ReportQuestionTarget | null>(null);
+  const [reportedKeys, setReportedKeys] = useState<Set<string>>(new Set());
 
   const topPad = insets.top + (Platform.OS === 'web' ? 20 : 0);
   const tabBarHeight = isDesktop ? 24 : BOTTOM_TAB_INNER_HEIGHT + insets.bottom + (Platform.OS === 'web' ? 12 : 0);
@@ -94,6 +97,7 @@ export default function HistoryScreen() {
   const handleDrillAllMistakes = () => {
     if (!mistakeQuestions.length) return;
     const drillQuestions = mistakeQuestions.map((m) => ({
+      id: m.questionId,
       question: m.question,
       options: m.options,
       answer: m.answer,
@@ -147,6 +151,7 @@ export default function HistoryScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     const sid = saveQuestions(
       exam.questions.map((q) => ({
+        id: q.questionId,
         question: q.question,
         options: q.options ?? [],
         answer: q.answer ?? '',
@@ -175,6 +180,7 @@ export default function HistoryScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     const sid = saveQuestions(
       pdf.questions.map((q) => ({
+        id: q.questionId,
         question: q.question,
         options: q.options ?? [],
         answer: q.answer ?? '',
@@ -783,15 +789,41 @@ export default function HistoryScreen() {
                 const userAns = q.userAnswer;
                 const isSkipped = !userAns;
                 const isCorrect = Boolean(q.isCorrect);
+                const flagKey = `exam-${selectedExam?.timestamp || 0}-${qi}`;
 
                 return (
                   <View key={qi} style={styles.reviewQItem}>
-                    <View style={styles.reviewQTopRow}>
+                    <View style={[styles.reviewQTopRow, { justifyContent: 'space-between' }]}>
                       <View style={[styles.reviewQBadge, { backgroundColor: isCorrect ? '#D1FAE5' : isSkipped ? '#FEF3C7' : '#FEE2E2' }]}>
                         <Text style={[styles.reviewQBadgeText, { color: isCorrect ? '#059669' : isSkipped ? '#D97706' : '#DC2626' }]}>
                           Q{qi + 1} · {isCorrect ? 'Correct' : isSkipped ? 'Skipped' : 'Wrong'}
                         </Text>
                       </View>
+                      <Pressable
+                        hitSlop={8}
+                        onPress={() => setReportTarget({
+                          localKey: flagKey,
+                          questionId: q.questionId ?? null,
+                          question: qText,
+                          options: opts,
+                          answer: q.answer,
+                          explanation: tr?.explanation || tr?.solution || q.explanation || q.solution,
+                          subjectId: selectedExam?.subjectId,
+                          subjectName: selectedExam?.subjectName,
+                          chapterName: selectedExam?.chapterName,
+                          source: 'history-exam',
+                        })}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, backgroundColor: reportedKeys.has(flagKey) ? '#FEE2E2' : '#F3ECE3' }}
+                      >
+                        <Ionicons
+                          name={reportedKeys.has(flagKey) ? 'flag' : 'flag-outline'}
+                          size={13}
+                          color={reportedKeys.has(flagKey) ? '#DC2626' : '#76645B'}
+                        />
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: reportedKeys.has(flagKey) ? '#DC2626' : '#76645B' }}>
+                          {reportedKeys.has(flagKey) ? 'Reported' : 'Report'}
+                        </Text>
+                      </Pressable>
                     </View>
                     <MathText text={qText} style={styles.reviewQPrompt} />
                     <View style={styles.reviewOptsWrap}>
@@ -878,17 +910,45 @@ export default function HistoryScreen() {
             <ScrollView contentContainerStyle={styles.reviewModalList} showsVerticalScrollIndicator>
               {(selectedPdf?.questions ?? []).map((q, qi) => {
                 const correctIdx = getCorrectIdx(q.options, q.answer);
+                const flagKey = `pdf-${selectedPdf?.timestamp || 0}-${qi}`;
                 return (
                   <View key={qi} style={styles.reviewQItem}>
-                    <View style={styles.reviewQTopRow}>
-                      <View style={[styles.reviewQBadge, { backgroundColor: '#EFF6FF' }]}>
-                        <Text style={[styles.reviewQBadgeText, { color: '#1D4ED8' }]}>
-                          Q{qi + 1}{q.marks ? ` · ${q.marks}m` : ''}
-                        </Text>
+                    <View style={[styles.reviewQTopRow, { justifyContent: 'space-between' }]}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
+                        <View style={[styles.reviewQBadge, { backgroundColor: '#EFF6FF' }]}>
+                          <Text style={[styles.reviewQBadgeText, { color: '#1D4ED8' }]}>
+                            Q{qi + 1}{q.marks ? ` · ${q.marks}m` : ''}
+                          </Text>
+                        </View>
+                        {q.chapterName ? (
+                          <Text style={styles.reviewQMeta} numberOfLines={1}>{q.chapterName}</Text>
+                        ) : null}
                       </View>
-                      {q.chapterName ? (
-                        <Text style={styles.reviewQMeta} numberOfLines={1}>{q.chapterName}</Text>
-                      ) : null}
+                      <Pressable
+                        hitSlop={8}
+                        onPress={() => setReportTarget({
+                          localKey: flagKey,
+                          questionId: q.questionId ?? null,
+                          question: q.question,
+                          options: q.options,
+                          answer: q.answer,
+                          explanation: q.explanation || q.solution,
+                          subjectId: selectedPdf?.subjectId,
+                          subjectName: selectedPdf?.subjectName,
+                          chapterName: q.chapterName || selectedPdf?.chapterName,
+                          source: 'history-pdf',
+                        })}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, backgroundColor: reportedKeys.has(flagKey) ? '#FEE2E2' : '#F3ECE3' }}
+                      >
+                        <Ionicons
+                          name={reportedKeys.has(flagKey) ? 'flag' : 'flag-outline'}
+                          size={13}
+                          color={reportedKeys.has(flagKey) ? '#DC2626' : '#76645B'}
+                        />
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: reportedKeys.has(flagKey) ? '#DC2626' : '#76645B' }}>
+                          {reportedKeys.has(flagKey) ? 'Reported' : 'Report'}
+                        </Text>
+                      </Pressable>
                     </View>
                     <MathText text={q.question} style={styles.reviewQPrompt} />
                     {!!q.options?.length && (
@@ -921,6 +981,15 @@ export default function HistoryScreen() {
           </View>
         </View>
       </Modal>
+
+      <ReportQuestionModal
+        visible={Boolean(reportTarget)}
+        target={reportTarget}
+        onClose={() => setReportTarget(null)}
+        onSubmitted={(t) => {
+          if (t.localKey) setReportedKeys((prev) => new Set(prev).add(t.localKey!));
+        }}
+      />
     </View>
   );
 }

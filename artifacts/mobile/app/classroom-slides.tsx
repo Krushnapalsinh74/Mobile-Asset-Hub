@@ -14,6 +14,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import MathText from '@/components/MathText';
+import ReportQuestionModal, { type ReportQuestionTarget } from '@/components/ReportQuestionModal';
 import { loadQuestions } from '@/store/questionStore';
 import type { Question } from '@/services/api';
 
@@ -37,6 +38,8 @@ export default function ClassroomSlidesScreen() {
   const [timerSeconds, setTimerSeconds] = useState<number | null>(null);
   const [timerActive, setTimerActive] = useState(false);
   const [showSlidePicker, setShowSlidePicker] = useState(false);
+  const [reportTarget, setReportTarget] = useState<ReportQuestionTarget | null>(null);
+  const [reportedSlideKeys, setReportedSlideKeys] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     if (sessionId) {
@@ -285,6 +288,30 @@ export default function ClassroomSlidesScreen() {
                 {(currentQ as any)._chapterName}
               </Text>
             )}
+            <Pressable
+              style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10, backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#F3ECE3' }}
+              onPress={() => setReportTarget({
+                localKey: `slide-${currentIndex}`,
+                questionId: currentQ.id ?? null,
+                question: coerceSlideText(currentQ.question),
+                options: currentQ.options?.map(coerceSlideText),
+                answer: currentQ.answer ? coerceSlideText(currentQ.answer) : undefined,
+                explanation: currentQ.explanation || currentQ.solution,
+                subjectName: subject,
+                chapterName: (currentQ as any)._chapterName,
+                source: 'slides',
+              })}
+              accessibilityLabel="Report issue in question"
+            >
+              <Ionicons
+                name={reportedSlideKeys.has(`slide-${currentIndex}`) ? 'flag' : 'flag-outline'}
+                size={14}
+                color={reportedSlideKeys.has(`slide-${currentIndex}`) ? '#EF4444' : isDark ? '#D1D5DB' : '#6B7280'}
+              />
+              <Text style={{ fontSize: 12, fontWeight: '600', color: reportedSlideKeys.has(`slide-${currentIndex}`) ? '#EF4444' : isDark ? '#D1D5DB' : '#6B7280' }}>
+                {reportedSlideKeys.has(`slide-${currentIndex}`) ? 'Reported' : 'Report'}
+              </Text>
+            </Pressable>
           </View>
 
           {/* Question Prompt */}
@@ -546,6 +573,15 @@ export default function ClassroomSlidesScreen() {
           </View>
         </View>
       </Modal>
+
+      <ReportQuestionModal
+        visible={Boolean(reportTarget)}
+        target={reportTarget}
+        onClose={() => setReportTarget(null)}
+        onSubmitted={(t) => {
+          if (t.localKey) setReportedSlideKeys((prev) => new Set(prev).add(t.localKey!));
+        }}
+      />
     </View>
   );
 }

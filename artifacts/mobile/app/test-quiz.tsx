@@ -2,6 +2,7 @@ import { useApp } from '@/context/AppContext';
 import type { MistakeQuestion, SavedQuestion, TestQuestionSnapshot } from '@/context/AppContext';
 import DiagramView from '@/components/DiagramView';
 import MathText from '@/components/MathText';
+import ReportQuestionModal, { type ReportQuestionTarget } from '@/components/ReportQuestionModal';
 import { useColors } from '@/hooks/useColors';
 import { aiExtApi, eduApi } from '@/services/api';
 import type { Question } from '@/services/api';
@@ -164,6 +165,24 @@ export default function TestQuizScreen() {
     return () => { mountedRef.current = false; };
   }, []);
   const [translatingCurrent, setTranslatingCurrent] = useState(false);
+  const [reportTarget, setReportTarget] = useState<ReportQuestionTarget | null>(null);
+  const [reportedKeys, setReportedKeys] = useState<Set<string>>(new Set());
+
+  const openQuizReport = (qItem: Question, idx: number, source: string) => {
+    const key = qItem.id ? String(qItem.id) : makeQId(qItem.question);
+    setReportTarget({
+      localKey: `${key}-${idx}`,
+      questionId: qItem.id ?? null,
+      question: qItem.question,
+      options: qItem.options,
+      answer: qItem.answer,
+      explanation: qItem.explanation || qItem.solution,
+      subjectId,
+      subjectName,
+      chapterName: chapterName?.split('|||')[0],
+      source,
+    });
+  };
 
   const quizLangKey = quizLangs.join(',');
   useEffect(() => {
@@ -425,6 +444,7 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
       const correctIdx = getCorrectOptionIndex(q);
       const sq: SavedQuestion = {
         id,
+        questionId: q.id,
         question: q.question,
         options: q.options,
         answer: q.answer,
@@ -462,6 +482,7 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
       } else {
         mistakes.push({
           id: makeQId(q.question),
+          questionId: q.id,
           question: q.question,
           options: q.options,
           answer: q.answer,
@@ -474,6 +495,7 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
         });
       }
       return {
+        questionId: q.id,
         question: q.question,
         options: q.options,
         answer: q.answer,
@@ -1016,6 +1038,18 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
                       </View>
                     </Pressable>
                     <Pressable
+                      onPress={() => openQuizReport(q, index, 'quiz-review')}
+                      hitSlop={10}
+                      style={styles.saveQBtn}
+                      accessibilityLabel="Report issue in question"
+                    >
+                      <Ionicons
+                        name={reportedKeys.has(`${q.id ? String(q.id) : makeQId(q.question)}-${index}`) ? 'flag' : 'flag-outline'}
+                        size={17}
+                        color={reportedKeys.has(`${q.id ? String(q.id) : makeQId(q.question)}-${index}`) ? '#DC2626' : '#9CA3AF'}
+                      />
+                    </Pressable>
+                    <Pressable
                       onPress={() => handleSaveQ(q)}
                       hitSlop={10}
                       style={styles.saveQBtn}
@@ -1122,6 +1156,15 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
             })}
           </View>
         </ScrollView>
+
+        <ReportQuestionModal
+          visible={Boolean(reportTarget)}
+          target={reportTarget}
+          onClose={() => setReportTarget(null)}
+          onSubmitted={(t) => {
+            if (t.localKey) setReportedKeys((prev) => new Set(prev).add(t.localKey!));
+          }}
+        />
       </View>
     );
   }
@@ -1291,6 +1334,21 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
               <View style={[styles.mcqPill, { backgroundColor: colors.muted }]}>
                 <Text style={[styles.mcqPillText, { color: colors.mutedForeground }]}>MCQ</Text>
               </View>
+              <Pressable
+                onPress={() => openQuizReport(q, currentIndex, 'quiz')}
+                hitSlop={8}
+                style={[styles.mcqPill, { backgroundColor: reportedKeys.has(`${q.id ? String(q.id) : makeQId(q.question)}-${currentIndex}`) ? '#FEE2E2' : colors.muted, flexDirection: 'row', alignItems: 'center', gap: 4 }]}
+                accessibilityLabel="Report issue in question"
+              >
+                <Ionicons
+                  name={reportedKeys.has(`${q.id ? String(q.id) : makeQId(q.question)}-${currentIndex}`) ? 'flag' : 'flag-outline'}
+                  size={12}
+                  color={reportedKeys.has(`${q.id ? String(q.id) : makeQId(q.question)}-${currentIndex}`) ? '#DC2626' : colors.mutedForeground}
+                />
+                <Text style={[styles.mcqPillText, { color: reportedKeys.has(`${q.id ? String(q.id) : makeQId(q.question)}-${currentIndex}`) ? '#DC2626' : colors.mutedForeground }]}>
+                  {reportedKeys.has(`${q.id ? String(q.id) : makeQId(q.question)}-${currentIndex}`) ? 'Reported' : 'Report'}
+                </Text>
+              </Pressable>
             </View>
           </View>
 
@@ -1700,6 +1758,15 @@ Please give me an overarching diagnostic of my weak areas in this chapter, expla
           </Pressable>
         </Pressable>
       </Modal>
+
+      <ReportQuestionModal
+        visible={Boolean(reportTarget)}
+        target={reportTarget}
+        onClose={() => setReportTarget(null)}
+        onSubmitted={(t) => {
+          if (t.localKey) setReportedKeys((prev) => new Set(prev).add(t.localKey!));
+        }}
+      />
     </View>
   );
 }

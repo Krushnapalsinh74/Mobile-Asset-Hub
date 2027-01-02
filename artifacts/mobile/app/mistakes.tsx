@@ -1,6 +1,7 @@
 import { BottomTabBar, BOTTOM_TAB_INNER_HEIGHT } from '@/components/BottomTabBar';
 import { DesktopHeaderNav } from '@/components/DesktopHeaderNav';
 import MathText from '@/components/MathText';
+import ReportQuestionModal, { type ReportQuestionTarget } from '@/components/ReportQuestionModal';
 import { useApp } from '@/context/AppContext';
 import type { MistakeQuestion } from '@/context/AppContext';
 import type { Question } from '@/services/api';
@@ -129,6 +130,22 @@ export default function MistakeNotebookScreen() {
   const [activeTab, setActiveTab] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [isExporting, setIsExporting] = useState(false);
+  const [reportTarget, setReportTarget] = useState<ReportQuestionTarget | null>(null);
+  const [reportedIds, setReportedIds] = useState<Set<string>>(new Set());
+
+  const openReport = (q: MistakeQuestion) => {
+    setReportTarget({
+      localKey: q.id,
+      questionId: q.questionId ?? null,
+      question: q.question,
+      options: q.options,
+      answer: q.answer,
+      explanation: q.explanation || q.solution,
+      subjectName: q.subjectName,
+      chapterName: q.chapterName,
+      source: 'mistakes',
+    });
+  };
 
   const topPad = insets.top + (Platform.OS === 'web' ? 20 : 0);
   const tabBarHeight = isDesktop ? 24 : BOTTOM_TAB_INNER_HEIGHT + insets.bottom + (Platform.OS === 'web' ? 12 : 0);
@@ -166,6 +183,7 @@ export default function MistakeNotebookScreen() {
   function handleReattempt(q: MistakeQuestion) {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     const converted: Question = {
+      id: q.questionId,
       question: q.question,
       options: q.options,
       answer: q.answer,
@@ -188,6 +206,7 @@ export default function MistakeNotebookScreen() {
     if (questions.length === 0) return;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     const convertedList: Question[] = questions.map((m) => ({
+      id: m.questionId,
       question: m.question,
       options: m.options,
       answer: m.answer,
@@ -614,6 +633,18 @@ Please:
                               <View style={styles.qActions}>
                                 <Text style={styles.savedTime}>{timeAgo(q.timestamp)}</Text>
                                 <Pressable
+                                  onPress={(e: any) => { e?.stopPropagation?.(); openReport(q); }}
+                                  hitSlop={8}
+                                  style={styles.masteredIconBtn}
+                                  accessibilityLabel="Report issue in question"
+                                >
+                                  <Ionicons
+                                    name={reportedIds.has(q.id) ? 'flag' : 'flag-outline'}
+                                    size={15}
+                                    color={reportedIds.has(q.id) ? '#DC2626' : '#8B786D'}
+                                  />
+                                </Pressable>
+                                <Pressable
                                   onPress={() => handleMarkMastered(q.id)}
                                   hitSlop={8}
                                   style={styles.masteredIconBtn}
@@ -883,7 +914,21 @@ Please:
                               </Text>
                             )}
                           </View>
-                          <Text style={styles.savedTime}>{timeAgo(q.timestamp)}</Text>
+                          <View style={styles.qActions}>
+                            <Text style={styles.savedTime}>{timeAgo(q.timestamp)}</Text>
+                            <Pressable
+                              onPress={(e: any) => { e?.stopPropagation?.(); openReport(q); }}
+                              hitSlop={8}
+                              style={styles.masteredIconBtn}
+                              accessibilityLabel="Report issue in question"
+                            >
+                              <Ionicons
+                                name={reportedIds.has(q.id) ? 'flag' : 'flag-outline'}
+                                size={15}
+                                color={reportedIds.has(q.id) ? '#DC2626' : '#8B786D'}
+                              />
+                            </Pressable>
+                          </View>
                         </View>
 
                         {/* Question */}
@@ -1025,6 +1070,15 @@ Please:
 
       {/* Floating Bottom Tab Bar on Mobile */}
       {!isDesktop && <BottomTabBar activeTab="history" />}
+
+      <ReportQuestionModal
+        visible={Boolean(reportTarget)}
+        target={reportTarget}
+        onClose={() => setReportTarget(null)}
+        onSubmitted={(t) => {
+          if (t.localKey) setReportedIds((prev) => new Set(prev).add(t.localKey!));
+        }}
+      />
     </View>
   );
 }

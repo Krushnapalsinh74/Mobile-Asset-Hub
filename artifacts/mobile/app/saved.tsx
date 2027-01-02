@@ -1,6 +1,7 @@
 import { BottomTabBar, BOTTOM_TAB_INNER_HEIGHT } from '@/components/BottomTabBar';
 import { DesktopHeaderNav } from '@/components/DesktopHeaderNav';
 import MathText from '@/components/MathText';
+import ReportQuestionModal, { type ReportQuestionTarget } from '@/components/ReportQuestionModal';
 import { useApp } from '@/context/AppContext';
 import type { SavedQuestion } from '@/context/AppContext';
 import type { Question } from '@/services/api';
@@ -39,6 +40,7 @@ function timeAgo(ts: number) {
 
 function savedToQuestion(sq: SavedQuestion): Question {
   return {
+    id: sq.questionId,
     question: sq.question,
     options: sq.options,
     answer: sq.answer,
@@ -56,6 +58,22 @@ export default function SavedScreen() {
 
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [activeTab, setActiveTab] = useState('All');
+  const [reportTarget, setReportTarget] = useState<ReportQuestionTarget | null>(null);
+  const [reportedIds, setReportedIds] = useState<Set<string>>(new Set());
+
+  const openReport = (q: SavedQuestion) => {
+    setReportTarget({
+      localKey: q.id,
+      questionId: q.questionId ?? null,
+      question: q.question,
+      options: q.options,
+      answer: q.answer,
+      explanation: q.explanation || q.solution,
+      subjectName: q.subjectName,
+      chapterName: q.chapterName,
+      source: 'saved',
+    });
+  };
   const subjectTabs = ['All', ...Array.from(new Set(savedQuestions.map((q) => q.subjectName).filter(Boolean)))];
 
   const topPad = insets.top + (Platform.OS === 'web' ? 20 : 0);
@@ -279,7 +297,19 @@ export default function SavedScreen() {
                               </View>
                               <View style={styles.qActions}>
                                 <Text style={styles.savedTime}>{timeAgo(q.savedAt)}</Text>
-                                <Pressable onPress={() => handleUnsave(q.id)} hitSlop={8} style={styles.unsaveBtn}>
+                                <Pressable
+                                  onPress={(e: any) => { e?.stopPropagation?.(); openReport(q); }}
+                                  hitSlop={8}
+                                  style={styles.unsaveBtn}
+                                  accessibilityLabel="Report issue in question"
+                                >
+                                  <Ionicons
+                                    name={reportedIds.has(q.id) ? 'flag' : 'flag-outline'}
+                                    size={14}
+                                    color={reportedIds.has(q.id) ? '#DC2626' : '#8B786D'}
+                                  />
+                                </Pressable>
+                                <Pressable onPress={(e: any) => { e?.stopPropagation?.(); handleUnsave(q.id); }} hitSlop={8} style={styles.unsaveBtn}>
                                   <Ionicons name="trash-outline" size={14} color="#DC2626" />
                                 </Pressable>
                               </View>
@@ -429,7 +459,19 @@ export default function SavedScreen() {
                           </View>
                           <View style={styles.qActions}>
                             <Text style={styles.savedTime}>{timeAgo(q.savedAt)}</Text>
-                            <Pressable onPress={() => handleUnsave(q.id)} hitSlop={8} style={styles.unsaveBtn}>
+                            <Pressable
+                              onPress={(e: any) => { e?.stopPropagation?.(); openReport(q); }}
+                              hitSlop={8}
+                              style={styles.unsaveBtn}
+                              accessibilityLabel="Report issue in question"
+                            >
+                              <Ionicons
+                                name={reportedIds.has(q.id) ? 'flag' : 'flag-outline'}
+                                size={14}
+                                color={reportedIds.has(q.id) ? '#DC2626' : '#8B786D'}
+                              />
+                            </Pressable>
+                            <Pressable onPress={(e: any) => { e?.stopPropagation?.(); handleUnsave(q.id); }} hitSlop={8} style={styles.unsaveBtn}>
                               <Ionicons name="trash-outline" size={14} color="#DC2626" />
                             </Pressable>
                           </View>
@@ -510,6 +552,15 @@ export default function SavedScreen() {
 
       {/* Floating Bottom Tab Bar ONLY on mobile screens */}
       {!isDesktop && <BottomTabBar activeTab="saved" />}
+
+      <ReportQuestionModal
+        visible={Boolean(reportTarget)}
+        target={reportTarget}
+        onClose={() => setReportTarget(null)}
+        onSubmitted={(t) => {
+          if (t.localKey) setReportedIds((prev) => new Set(prev).add(t.localKey!));
+        }}
+      />
     </View>
   );
 }

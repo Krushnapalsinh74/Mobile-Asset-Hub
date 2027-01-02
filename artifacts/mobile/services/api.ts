@@ -1616,6 +1616,32 @@ export const eduApi = {
       body: JSON.stringify(payload || {}),
     });
   },
+
+  flagQuestion: async (payload: {
+    questionId?: string | number | null;
+    question: string;
+    options?: string[];
+    answer?: string;
+    explanation?: string;
+    subjectId?: string | number | null;
+    subjectName?: string;
+    chapterName?: string;
+    topicName?: string;
+    reason?: string;
+    comment: string;
+    source?: string;
+  }): Promise<{
+    success: boolean;
+    targetKey: string;
+    questionId?: number | null;
+    usersReportedCount: number;
+    reportsCount: number;
+  }> => {
+    return yunoraReq("/questions/flag", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
 };
 
 

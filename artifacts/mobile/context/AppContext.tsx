@@ -32,6 +32,7 @@ export interface SubjectProgress {
 }
 
 export interface TestQuestionSnapshot {
+  questionId?: string;
   question: string;
   options?: string[];
   answer?: string;
@@ -64,6 +65,7 @@ export interface TestResult {
 }
 
 export interface PdfQuestionSnapshot {
+  questionId?: string;
   question: string;
   options?: string[];
   answer?: string;
@@ -117,6 +119,7 @@ export interface ChatSession {
 
 export interface SavedQuestion {
   id: string;
+  questionId?: string;
   question: string;
   options?: string[];
   answer?: string;
@@ -131,6 +134,7 @@ export interface SavedQuestion {
 
 export interface MistakeQuestion {
   id: string;
+  questionId?: string;
   question: string;
   options?: string[];
   answer?: string;

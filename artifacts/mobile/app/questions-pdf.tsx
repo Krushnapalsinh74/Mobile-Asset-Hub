@@ -14,6 +14,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import MathText from '@/components/MathText';
+import ReportQuestionModal, { type ReportQuestionTarget } from '@/components/ReportQuestionModal';
 import {
   ActivityIndicator,
   Alert,
@@ -734,6 +735,8 @@ export default function QuestionsPdfScreen() {
   const selectedLanguage = selectedLanguages[0] ?? 'en';
   const secondaryLanguage = selectedLanguages.length === 2 ? selectedLanguages[1]! : '';
   const isBilingualPdf = selectedLanguages.length === 2;
+  const [reportTarget, setReportTarget] = useState<ReportQuestionTarget | null>(null);
+  const [reportedPdfKeys, setReportedPdfKeys] = useState<Set<string>>(new Set());
   const [bilingualTrByKey, setBilingualTrByKey] = useState<Record<string, Record<string, QuestionTranslation>>>({});
   const [translatingBilingual, setTranslatingBilingual] = useState(false);
   const translatingBilingualKeysRef = useRef<Set<string>>(new Set());
@@ -2464,6 +2467,27 @@ export default function QuestionsPdfScreen() {
                 </Pressable>
               </>
             )}
+            <Pressable
+              onPress={() => setReportTarget({
+                localKey: question._key,
+                questionId: question.id ?? null,
+                question: fPrimary.prompt || question.question,
+                options: fPrimary.options,
+                answer: fPrimary.answer,
+                explanation: fPrimary.explanation,
+                subjectId: question._subjectId || subjectId,
+                subjectName: question._subjectName || subjectName,
+                chapterName: question._chapterName,
+                source: 'pdf',
+              })}
+              accessibilityLabel="Report issue in question"
+            >
+              <Ionicons
+                name={reportedPdfKeys.has(question._key) ? 'flag' : 'flag-outline'}
+                size={15}
+                color={reportedPdfKeys.has(question._key) ? '#DC2626' : '#8B786D'}
+              />
+            </Pressable>
             <Pressable onPress={() => removePaperQuestion(question)} accessibilityLabel="Delete question from paper">
               <Ionicons name="trash-outline" size={16} color="#B42318" />
             </Pressable>
@@ -2865,6 +2889,7 @@ export default function QuestionsPdfScreen() {
             }
           }
           return {
+            questionId: q.id,
             question: editedQuestionByKey[q._key] ?? f1.prompt,
             options: editedOptionsByKey[q._key] ?? f1.options,
             answer: editedAnswerByKey[q._key] ?? f1.answer,
@@ -5364,6 +5389,15 @@ export default function QuestionsPdfScreen() {
           </ScrollView>
         )}
       </View>
+
+      <ReportQuestionModal
+        visible={Boolean(reportTarget)}
+        target={reportTarget}
+        onClose={() => setReportTarget(null)}
+        onSubmitted={(t) => {
+          if (t.localKey) setReportedPdfKeys((prev) => new Set(prev).add(t.localKey!));
+        }}
+      />
     </View>
   );
 }
